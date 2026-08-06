@@ -17,7 +17,7 @@ from pydantic import BaseModel
 
 from . import agent, config, retrieval, store, tools
 
-app = FastAPI(title="DSR Audit Assistant")
+app = FastAPI(title="DSR Assistant")
 
 WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
 
@@ -42,7 +42,7 @@ def _printed_page(volume, index):
 
     The position of a page in the PDF and the number printed on it are neither equal
     nor a fixed distance apart: volume 1 page 246 of the file is page 118 of the book,
-    volume 2 page 12 is page 200. An auditor checking a rate against the published
+    volume 2 page 12 is page 200. Someone checking a rate against the published
     schedule is holding the book, so the number on the paper is the one that helps.
     """
     key = (volume, index)

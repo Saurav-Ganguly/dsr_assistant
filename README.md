@@ -1,13 +1,13 @@
-# DSR Audit Assistant
+# DSR Assistant
 
 Agentic RAG over the CPWD Delhi Schedule of Rates 2023 (Civil). Ask in plain English;
 every rate the assistant quotes opens the published PDF page beside it with that item's
 row boxed, so the figure can be checked against the book.
 
-Built to answer an audit question directly: *for a given BOQ, are the items as per DSR
+Built to answer one question directly: *for a given BOQ, are the items as per DSR
 and are the proper rates applied?* The point of the design is that the answer, the item
 code, and the source page are all on screen at once — a rate you cannot trace is a rate
-you cannot use in an audit paragraph.
+you cannot rely on.
 
 ```
 you: 9 inch thick brick wall in superstructure, 45 cum at Rs 9,800
@@ -144,7 +144,7 @@ scripts/        the four one-time index builders
   cement-consumption page. In both cases the stored "rate" is quintals of cement per unit
   (brickwork at 1.28), not rupees. See `scripts/build_quarantine.py`.
 - Rates are quoted exactly as printed in DSR 2023. No indexation or escalation is applied,
-  by design: an auditor needs the printed figure to verify against, not an adjusted one.
+  by design: verification needs the printed figure to check against, not an adjusted one.
 - 1,967 of the 2,800 extracted rate analyses are served. The rest are withheld because
   they do not reconcile with the item they are filed against: either the recipe's unit
   disagrees with the schedule's, or its base cost is nowhere near the printed rate once

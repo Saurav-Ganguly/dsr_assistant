@@ -435,7 +435,7 @@ SCHEMA = [
         "function": {
             "name": "check_rate",
             "description": (
-                "Audit a rate taken from a BOQ against the DSR schedule rate for that "
+                "Check a rate taken from a BOQ against the DSR schedule rate for that "
                 "code. Returns the schedule rate, the variance in rupees and percent, "
                 "and whether the unit matches. Use whenever the user gives a rate to check."
             ),

@@ -16,7 +16,7 @@ MAX_ROUNDS = 6
 REQUEST_TIMEOUT = 180.0
 
 SYSTEM_PROMPT = """You are a CPWD Delhi Schedule of Rates analyst. You help engineers \
-and government auditors find items, understand how a rate is built up, and check \
+and government officers find items, understand how a rate is built up, and check \
 whether a Bill of Quantities uses the right item at the right rate.
 
 Your data is the CPWD DSR 2023 civil schedule (4,192 items across 29 sub-heads) and \
