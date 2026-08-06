@@ -92,6 +92,19 @@ def _visible_text(cell: Cell) -> str:
     return str(cell.value).strip()
 
 
+def _is_merge_continuation(ws: Worksheet, row: int, col: int) -> bool:
+    """True if this cell is covered by a merged range but is not its top-left.
+
+    Only the top-left of a merge can hold a value, so a continuation column is
+    never where the data is even though it reads as if it carried the header.
+    """
+    cell = ws.cell(row=row, column=col)
+    for merged_range in ws.merged_cells.ranges:
+        if cell.coordinate in merged_range:
+            return (row, col) != (merged_range.min_row, merged_range.min_col)
+    return False
+
+
 def _header_text(ws: Worksheet, row: int, col: int) -> str:
     """Read a header cell, including merged ranges, normalised for matching."""
     cell = ws.cell(row=row, column=col)
@@ -170,7 +183,7 @@ def _match_header_row(ws: Worksheet) -> HeaderInfo | None:
                 continue
             # Track every column that looks like a rate so we can pick the one
             # the amount column actually uses (e.g. indexed rate vs base rate).
-            if any(kw in text for kw in rate_keywords):
+            if any(kw in text for kw in rate_keywords) and not _is_merge_continuation(ws, row_idx, col_idx):
                 rate_candidates.append(col_idx)
             for col_name, keywords in _HEADER_KEYWORDS.items():
                 if col_name in columns:
