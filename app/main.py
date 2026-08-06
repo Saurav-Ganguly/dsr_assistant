@@ -7,6 +7,7 @@ read back off the published schedule without leaving the app.
 
 import io
 import os
+import re
 
 import fitz
 from fastapi import FastAPI, HTTPException
@@ -33,6 +34,27 @@ def _doc(volume):
     return _docs[volume]
 
 
+_printed_pages = {}
+
+
+def _printed_page(volume, index):
+    """The page number printed in the page footer.
+
+    The position of a page in the PDF and the number printed on it are neither equal
+    nor a fixed distance apart: volume 1 page 246 of the file is page 118 of the book,
+    volume 2 page 12 is page 200. An auditor checking a rate against the published
+    schedule is holding the book, so the number on the paper is the one that helps.
+    """
+    key = (volume, index)
+    if key not in _printed_pages:
+        page = _doc(volume)[index]
+        height = page.rect.height
+        footer = fitz.Rect(0, height * 0.94, page.rect.width, height)
+        found = re.findall(r"\b\d{1,4}\b", page.get_textbox(footer))
+        _printed_pages[key] = int(found[0]) if found else None
+    return _printed_pages[key]
+
+
 class Message(BaseModel):
     role: str
     content: str
@@ -48,6 +70,7 @@ def health():
     return {
         "model": config.OLLAMA_MODEL,
         "items": 4192,
+        "rate_analyses": tools.usable_analyses(),
         "quarantined": len(retrieval.quarantined()),
         "key_configured": bool(config.OLLAMA_API_KEY),
     }
@@ -90,11 +113,16 @@ def source(code: str):
         raise HTTPException(404, f"No source page located for {code}")
     x0, y0, x1, y1 = page["rect"]
     w, h = page["page_size"]
+    try:
+        printed = _printed_page(page["volume"], page["page"])
+    except HTTPException:
+        printed = None  # the volumes are optional; the rest of the answer still stands
     return {
         "code": code,
         "volume": page["volume"],
         "page": page["page"],
         "pdf_page": page["page"] + 1,
+        "printed_page": printed,
         "aspect": round(w / h, 5),
         "highlight": {
             "left": x0 / w, "top": y0 / h,

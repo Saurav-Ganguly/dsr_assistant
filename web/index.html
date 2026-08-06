@@ -153,8 +153,13 @@ main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);min-height:0
 .prose table{border-collapse:collapse;font-size:13.5px;min-width:100%}
 .prose th,.prose td{
   border-bottom:1px solid var(--rule);padding:6px 12px 6px 0;text-align:left;
-  white-space:nowrap;
+  vertical-align:top;
 }
+/* A DSR description runs to two hundred characters. Left to nowrap it pushed the
+   rate and the total off the right edge of the pane, which are the two columns the
+   table exists for. Text wraps; figures never do. */
+.prose th,.prose td.num{white-space:nowrap}
+.prose td.txt{white-space:normal;max-width:44ch}
 .prose th{
   font-family:var(--mono);font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;
   color:var(--ink-3);font-weight:600;border-bottom:1px solid var(--rule-2);
@@ -198,6 +203,12 @@ main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);min-height:0
 .err{
   border:1px solid var(--bad);border-left-width:3px;border-radius:4px;
   padding:9px 12px;color:var(--bad);font-size:13px;background:var(--panel);
+}
+.unver{
+  margin-top:10px;
+  border:1px solid var(--warn);border-left-width:3px;border-radius:4px;
+  padding:9px 12px;color:var(--warn);font-size:12.5px;line-height:1.5;
+  background:var(--panel);
 }
 
 /* ---------- welcome ---------- */
@@ -398,8 +409,34 @@ function inline(s){
   return s;
 }
 
+/* Nothing on this page renders LaTeX, so a rate the model wraps in math notation
+   arrives as $9,344.35\text{ per cum}$ and is unreadable. The prompt asks for plain
+   markdown; this is what happens when it asks anyway. */
+function delatex(s){
+  let out = s
+    .replace(/\\times\b/g, "×")
+    .replace(/\\approx\b/g, "≈")
+    .replace(/\\(?:le|leq)\b/g, "≤")
+    .replace(/\\(?:ge|geq)\b/g, "≥")
+    .replace(/\\frac\{([^{}]*)\}\{([^{}]*)\}/g, "$1/$2");
+
+  /* These nest: \mathbf{12.74\text{ cum}}. A single pass unwraps the inner one and
+     leaves the outer command sitting in the prose, so repeat until nothing changes. */
+  const CMD = /\\(?:text|mathbf|mathrm|textbf|textit|mathit|boldsymbol|operatorname)\{([^{}]*)\}/g;
+  for (let i = 0; i < 6; i++){
+    const next = out.replace(CMD, "$1");
+    if (next === out) break;
+    out = next;
+  }
+
+  return out
+    .replace(/\\[,;!]/g, " ")
+    .replace(/\\[()\[\]]/g, "")
+    .replace(/\$\$?([^$\n]*)\$\$?/g, "$1");
+}
+
 function markdown(src){
-  const lines = src.split("\n");
+  const lines = delatex(src).split("\n");
   let out = "", i = 0, list = null;
   const closeList = () => { if (list) { out += `</${list}>`; list = null; } };
 
@@ -414,7 +451,10 @@ function markdown(src){
       i += 2;
       let body = "";
       while (i < lines.length && lines[i].trim().startsWith("|")){
-        body += "<tr>" + cells(lines[i]).map(c=>`<td>${inline(c)}</td>`).join("") + "</tr>";
+        body += "<tr>" + cells(lines[i]).map(c => {
+                  const numeric = /^[\s₹$*_]*(rs\.?)?[\s*_]*[-+]?[\d,]+(\.\d+)?[\s*_%]*$/i.test(c);
+                  return `<td class="${numeric ? "num" : "txt"}">${inline(c)}</td>`;
+                }).join("") + "</tr>";
         i++;
       }
       out += `<div class="tablewrap"><table><thead><tr>` +
@@ -469,7 +509,7 @@ function welcome(){
   el.className = "welcome";
   el.innerHTML =
     `<h3>Ask in plain English</h3>
-     <p>Searches 4,192 civil items and 2,800 published rate analyses. Every figure is
+     <p>Searches 4,192 civil items and their published rate analyses. Every figure is
         read from the schedule, never generated, and shown on its source page.</p>
      <div class="seeds">` +
     SEEDS.map(([t,q]) => `<button class="seed"><span class="tag">${t}</span>${esc(q)}</button>`).join("") +
@@ -508,22 +548,57 @@ async function openSource(code){
     return;
   }
 
+  const previous = sourceMeta;
   sourceMeta = meta;
+  /* Lead with the number printed on the page. Someone checking this against the
+     bound schedule is turning to page 118, not to the 246th page of a file. */
+  const where = meta.printed_page
+    ? `page ${meta.printed_page} (PDF ${meta.pdf_page})`
+    : `PDF page ${meta.pdf_page}`;
   $("#srcbar").innerHTML =
     `<span class="srccode">${esc(code)}</span>` +
-    `<span class="srcmeta">CPWD DSR 2023 Civil &middot; Volume ${meta.volume} &middot; page ${meta.pdf_page}</span>`;
+    `<span class="srcmeta">CPWD DSR 2023 Civil &middot; Volume ${meta.volume} &middot; ${where}</span>`;
 
   const h = meta.highlight;
-  viewer.innerHTML =
-    `<div class="sheet">
-       <img alt="DSR page ${meta.pdf_page} showing item ${esc(code)}"
-            src="/api/page/${encodeURIComponent(code)}.png?mark=false&dpi=170">
-       <div class="marker flash" style="left:${h.left*100}%;top:${h.top*100}%;
-            width:${h.width*100}%;height:${h.height*100}%"></div>
-     </div>`;
+  const marker = viewer.querySelector(".marker");
+  const samePage = marker && previous &&
+                   previous.volume === meta.volume && previous.pdf_page === meta.pdf_page;
 
-  applyZoom();
-  viewer.querySelector("img").onload = applyZoom;
+  if (samePage){
+    /* Neighbouring items share a page: 13.1.1 and 13.4.1 are both on volume 2 page 12.
+       Rebuilding the image would blink the pane and land on a picture identical to the
+       one already there, which reads as the link having done nothing. Move the marker
+       to the row that was actually asked for instead. */
+    marker.classList.remove("flash");
+    void marker.offsetWidth;
+    marker.style.cssText =
+      `left:${h.left*100}%;top:${h.top*100}%;width:${h.width*100}%;height:${h.height*100}%`;
+    marker.classList.add("flash");
+    applyZoom();
+  } else {
+    viewer.innerHTML =
+      `<div class="sheet">
+         <img alt="DSR page ${meta.printed_page || meta.pdf_page} showing item ${esc(code)}"
+              src="/api/page/${encodeURIComponent(code)}.png?mark=false&dpi=170">
+         <div class="marker flash" style="left:${h.left*100}%;top:${h.top*100}%;
+              width:${h.width*100}%;height:${h.height*100}%"></div>
+       </div>`;
+    applyZoom();
+    viewer.querySelector("img").onload = applyZoom;
+  }
+  revealMarker();
+}
+
+/* Bring the marked row into view when it is outside the visible part of the page.
+   At fit zoom the whole page is already visible and this does nothing. */
+function revealMarker(){
+  const mk = viewer.querySelector(".marker");
+  if (!mk) return;
+  requestAnimationFrame(() => {
+    const top = mk.offsetTop, bottom = top + mk.offsetHeight;
+    if (top < viewer.scrollTop || bottom > viewer.scrollTop + viewer.clientHeight)
+      viewer.scrollTo({ top: Math.max(0, top - viewer.clientHeight * 0.38), behavior: "smooth" });
+  });
 }
 
 /* Available space inside the viewer, less its padding. Clamped to the window so a
@@ -555,14 +630,8 @@ function applyZoom(){
   // 100% is the whole page in view, which is the reading most people expect here.
   $("#zlevel").textContent = Math.round(100 * width / fitWidth) + "%";
 
-  // Only chase the marker when the page is too tall to see at once.
-  if (zoom.mode !== "fit"){
-    const mk = viewer.querySelector(".marker");
-    if (mk) requestAnimationFrame(() => {
-      const top = mk.offsetTop - viewer.clientHeight * 0.38;
-      viewer.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
-    });
-  }
+  // Keep the marked row on screen after a zoom change too.
+  if (zoom.mode !== "fit") revealMarker();
 }
 
 function rezoom(factor){
@@ -673,6 +742,18 @@ async function ask(){
           a.appendChild(e);
           scroll(true);
         }
+        else if (ev.type === "done" && ev.unverified?.length){
+          /* A figure no tool produced is a figure that cannot be traced back to the
+             schedule, which is the one thing this system exists to guarantee. Say so
+             on the answer itself rather than letting it pass. */
+          const w = document.createElement("div");
+          w.className = "unver";
+          w.innerHTML = "<b>Not computed by a tool:</b> " +
+            ev.unverified.map(esc).join(", ") +
+            " &mdash; these figures were written by the model, not read from the schedule or calculated. Check them before use.";
+          a.appendChild(w);
+          scroll(true);
+        }
       }
     }
   } catch (err){
@@ -720,7 +801,7 @@ $("#reset").onclick = () => {
 fetch("/api/health").then(r => r.json()).then(d => {
   $("#stat").innerHTML =
     `<span><b>${d.items.toLocaleString()}</b> items</span>` +
-    `<span><b>2,800</b> rate analyses</span>` +
+    `<span><b>${(d.rate_analyses || 0).toLocaleString()}</b> rate analyses</span>` +
     `<span>${esc(d.model)}</span>`;
 }).catch(() => {});
 

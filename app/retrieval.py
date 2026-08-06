@@ -18,6 +18,31 @@ RRF_K = 60
 # both bm25 and cosine. They belong in a rate analysis, not in a BOQ item search.
 CARRIAGE_CHAPTER = "CARRIAGE OF MATERIALS"
 
+# Work on an existing building is a different item from the same work done new, and
+# the schedule prices them separately. Nothing in the text distinguishes them: asked
+# for "12 mm cement plaster 1:4", bm25 and cosine both put "Repairs to plaster" above
+# the new-work item, because the repair description says plaster more often. Only the
+# sub-head separates the two.
+EXISTING_BUILDING_CHAPTERS = {"14.0", "15.0", "24.0"}
+
+# Masonry below and above plinth are separate items at different rates. Answering a
+# superstructure question with a foundation item understates the work.
+FOUNDATION_TERMS = ("in foundation", "foundation and plinth", "foundations and plinth",
+                    "below plinth", "in footing")
+SUPERSTRUCTURE_TERMS = ("superstructure", "super structure", "above plinth")
+
+EXISTING_QUERY_TERMS = ("repair", "patch", "existing", "dismantl", "demolish",
+                        "renovat", "renewal", "taking out", "heritage")
+
+# In masonry the thickness is the item. A 7 cm partition and a one brick wall share
+# every other word in their descriptions, so without this they rank together.
+BRICK_THICKNESS = {"half brick": 115, "one brick": 230, "1 brick": 230,
+                   "two brick": 460, "1.5 brick": 345, "one and half brick": 345}
+THICKNESS_MM = re.compile(r"(\d+(?:\.\d+)?)\s*(mm|cm)\s+thick")
+
+# "Extra for ..." rows price an addition to another item, not the work itself.
+EXTRA_ITEM = re.compile(r"^\s*extra\b", re.I)
+
 _quarantine = None
 
 
@@ -156,6 +181,85 @@ def semantic(query, limit=10, priced_only=True, include_carriage=False):
     return out
 
 
+def work_context(text):
+    """Whether a description is for work in foundation or in superstructure."""
+    t = (text or "").lower()
+    if any(p in t for p in SUPERSTRUCTURE_TERMS):
+        return "superstructure"
+    if any(p in t for p in FOUNDATION_TERMS):
+        return "foundation"
+    return None
+
+
+def thickness_mm(text):
+    """The wall thickness a description is priced for, if it names one."""
+    t = (text or "").lower()
+    for phrase, mm in BRICK_THICKNESS.items():
+        if phrase in t:
+            return mm
+    match = THICKNESS_MM.search(t)
+    if match:
+        value = float(match.group(1))
+        return value * 10 if match.group(2) == "cm" else value
+    return None
+
+
+def _query_intent(query):
+    q = (query or "").lower()
+    return {
+        "location": work_context(q),
+        "existing": any(w in q for w in EXISTING_QUERY_TERMS),
+        "thickness": thickness_mm(q),
+        "extra": bool(EXTRA_ITEM.match(q)) or "extra for" in q,
+    }
+
+
+def _chapter_numbers(codes):
+    conn = store.db()
+    marks = ",".join("?" * len(codes))
+    rows = conn.execute(
+        f"""SELECT i.code, s.number FROM dsr_items i
+            JOIN sub_heads s ON s.id = i.sub_head_id WHERE i.code IN ({marks})""",
+        tuple(codes),
+    ).fetchall()
+    conn.close()
+    return {r["code"]: r["number"] for r in rows}
+
+
+def _context_weight(item, chapter, intent):
+    """Reweight a fused score by whether the item is for the work that was asked about.
+
+    A silent query means new work: the schedule's plain reading of "12 mm cement
+    plaster" is plaster being applied, not plaster being repaired.
+    """
+    text = item.get("full_description")
+    weight = 1.0
+
+    is_existing = chapter in EXISTING_BUILDING_CHAPTERS
+    if is_existing and not intent["existing"]:
+        weight *= 0.3
+    elif intent["existing"] and not is_existing:
+        weight *= 0.6
+    elif intent["existing"] and is_existing:
+        weight *= 1.3
+
+    if intent["location"]:
+        location = work_context(text)
+        if location == intent["location"]:
+            weight *= 1.3
+        elif location:
+            weight *= 0.3
+
+    if intent["thickness"]:
+        thickness = thickness_mm(text)
+        if thickness and abs(thickness - intent["thickness"]) > 1:
+            weight *= 0.3
+
+    if not intent["extra"] and EXTRA_ITEM.match(text or ""):
+        weight *= 0.4
+    return weight
+
+
 def search(query, limit=8, priced_only=True, include_carriage=False):
     """Reciprocal-rank fusion of the lexical and dense rankings.
 
@@ -185,11 +289,18 @@ def search(query, limit=8, priced_only=True, include_carriage=False):
         items.setdefault(hit["code"], hit)
         sources.setdefault(hit["code"], []).append("keyword")
 
+    chapters = _chapter_numbers(list(scores)) if scores else {}
+    intent = _query_intent(query)
+    for code in scores:
+        scores[code] *= _context_weight(items[code], chapters.get(code), intent)
+
     ordered = sorted(scores, key=lambda c: -scores[c])[:limit]
     out = []
     for code in ordered:
         hit = dict(items[code])
         hit["retrieved_by"] = "+".join(sorted(set(sources[code])))
         hit["fusion_score"] = round(scores[code], 5)
+        hit["work_context"] = work_context(hit.get("full_description"))
+        hit["chapter"] = chapters.get(code)
         out.append(hit)
     return out

@@ -7,10 +7,37 @@ a rupee figure may come from.
 """
 
 import json
+import re
 
-from . import config, retrieval, store
+from . import config, retrieval, store, units
 
 CHAPTER_CACHE = None
+
+# A DAR recipe is written per 10 sqm or per 100 sqm as often as per unit, and the
+# multiplier lives in the unit string. Reading it is what makes the recipe
+# comparable to the printed schedule rate.
+UNIT_NOUNS = {"nos": "each", "no": "each", "number": "each", "m": "metre", "rm": "metre"}
+
+# Base cost sits below the schedule rate because the CPWD loadings have not been
+# applied yet: the common case is exactly rate/1.4225, the next is rate itself.
+# Anything outside this band is not the same item, whatever the code says.
+RECONCILE_BAND = (0.3, 1.3)
+
+
+def _unit_basis(text):
+    """Split a unit string such as '10 sqm' into its multiplier and its noun."""
+    text = (text or "").strip().lower().rstrip(".")
+    match = re.match(r"^([\d.]+)\s*(.+)$", text)
+    if match:
+        try:
+            multiplier = float(match.group(1))
+        except ValueError:
+            multiplier = 1.0
+        noun = match.group(2)
+    else:
+        multiplier, noun = 1.0, text
+    noun = noun.strip().rstrip(".")
+    return (multiplier or 1.0), UNIT_NOUNS.get(noun, noun)
 
 
 def _cite(code):
@@ -131,19 +158,100 @@ def get_rate_analysis(code):
     computed = round(sum(i["amount"] for i in ingredients), 2)
     base = round(recipe["total_base_cost"] or 0.0, 2)
 
-    return {
+    out = {
         "code": code,
         "analysis_unit": recipe["unit"],
-        "ingredients": ingredients,
         "ingredient_total": computed,
         "published_base_cost": base,
-        "reconciles": abs(computed - base) <= max(1.0, 0.01 * base),
+        "internally_consistent": abs(computed - base) <= max(1.0, 0.01 * base),
         "schedule_rate": item["rate"] if item else None,
         "schedule_unit": item["unit"] if item else None,
-        "note": "Base cost is the sum of inputs, before the CPWD loadings that "
-                "produce the published schedule rate.",
         "source": _cite(code),
     }
+    out.update(_reconcile(recipe["unit"], base, item))
+
+    if not out["reliable"]:
+        out["error"] = (
+            "The rate analysis stored against this code does not reconcile with its "
+            "printed schedule rate, so it is not reliably the analysis for this item. "
+            "Do not quote it. State that the analysis is unavailable for this code."
+        )
+        return out
+
+    out["ingredients"] = ingredients
+    out["note"] = ("Base cost is the sum of inputs, before the CPWD loadings that "
+                   "produce the published schedule rate.")
+    return out
+
+
+def _reconcile(analysis_unit, base, item):
+    """Test the recipe against the printed rate before letting the model read it.
+
+    The DAR extraction mis-links some recipes: 13.4.1 is 12 mm plaster at Rs 357.35
+    per sqm, but the recipe filed under it is priced per cum and contains 20 mm stone
+    aggregate and a vibrator. Both tells are checkable. If the unit noun disagrees
+    with the schedule, or the cost per schedule unit is nowhere near the rate, the
+    recipe belongs to some other item.
+    """
+    rate = float(item["rate"]) if item and item["rate"] else 0.0
+    if not rate or not base:
+        return {"reliable": False, "reconcile_reason": "No rate or no base cost to compare."}
+
+    dar_multiplier, dar_noun = _unit_basis(analysis_unit)
+    dsr_multiplier, dsr_noun = _unit_basis(item["unit"])
+    if dar_noun != dsr_noun:
+        return {
+            "reliable": False,
+            "reconcile_reason": (
+                f"The analysis is priced per {analysis_unit} but the item is priced "
+                f"per {item['unit']}."
+            ),
+        }
+
+    per_schedule_unit = (base / dar_multiplier) * dsr_multiplier
+    ratio = per_schedule_unit / rate
+    low, high = RECONCILE_BAND
+    return {
+        "reliable": low <= ratio <= high,
+        "base_cost_per_schedule_unit": round(per_schedule_unit, 2),
+        "base_to_rate_ratio": round(ratio, 3),
+        "reconcile_reason": (
+            None if low <= ratio <= high else
+            f"Base cost works out to Rs {per_schedule_unit:,.2f} per {item['unit']} "
+            f"against a schedule rate of Rs {rate:,.2f}, a ratio of {ratio:.2f}."
+        ),
+    }
+
+
+def convert_units(value, from_unit, to_unit):
+    """Convert a quantity between units. The model must not apply factors itself."""
+    return units.convert(value, from_unit, to_unit)
+
+
+ANALYSIS_COUNT = None
+
+
+def usable_analyses():
+    """How many rate analyses actually reconcile, for the interface to advertise.
+
+    The schedule ships 2,800 recipes but a quarter of them are filed against the
+    wrong code, and those are withheld. Claiming the raw number would promise
+    something the app deliberately refuses to show.
+    """
+    global ANALYSIS_COUNT
+    if ANALYSIS_COUNT is None:
+        conn = store.db()
+        rows = conn.execute(
+            """SELECT d.unit AS dar_unit, d.total_base_cost, i.rate, i.unit
+               FROM dar_recipes d JOIN dsr_items i ON i.code = d.dsr_code
+               WHERE i.rate > 0"""
+        ).fetchall()
+        conn.close()
+        ANALYSIS_COUNT = sum(
+            1 for r in rows
+            if _reconcile(r["dar_unit"], r["total_base_cost"] or 0.0, r)["reliable"]
+        )
+    return ANALYSIS_COUNT
 
 
 def list_chapters():
@@ -357,6 +465,26 @@ SCHEMA = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "convert_units",
+            "description": (
+                "Convert a quantity between units of length, area or volume: feet to "
+                "metres, sqft to sqm, cuft to cum, inches to mm. Use this for every "
+                "conversion. Never apply a conversion factor from memory."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "value": {"type": "number"},
+                    "from_unit": {"type": "string", "description": "e.g. ft, inch, sqft, cuft"},
+                    "to_unit": {"type": "string", "description": "e.g. m, mm, sqm, cum"},
+                },
+                "required": ["value", "from_unit", "to_unit"],
+            },
+        },
+    },
 ]
 
 REGISTRY = {
@@ -367,6 +495,7 @@ REGISTRY = {
     "browse_chapter": browse_chapter,
     "check_rate": check_rate,
     "compute": compute,
+    "convert_units": convert_units,
 }
 
 

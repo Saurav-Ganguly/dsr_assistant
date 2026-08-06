@@ -6,6 +6,7 @@ interface can show which item the answer is standing on while it is being writte
 """
 
 import json
+import re
 
 import httpx
 
@@ -19,21 +20,39 @@ and government auditors find items, understand how a rate is built up, and check
 whether a Bill of Quantities uses the right item at the right rate.
 
 Your data is the CPWD DSR 2023 civil schedule (4,192 items across 29 sub-heads) and \
-the matching Delhi Analysis of Rates recipes (2,800 items, 18,337 ingredients).
+the Delhi Analysis of Rates recipes behind those rates. A recipe is only served to you \
+when it reconciles with the printed rate; where it does not, the tool says so and you \
+must tell the user the analysis is unavailable rather than working around it.
 
 How to work:
 - Always retrieve before answering. Never state a code, rate or unit from memory.
 - If the first search is unhelpful, search again with the term the schedule would \
 actually use. The schedule says "half brick masonry", not "4 inch wall"; \
-"water proofing treatment", not "leaking roof". Convert imperial to metric: a 9 inch \
-wall is a one brick thick wall (230 mm); 4.5 inch is half brick (115 mm).
+"water proofing treatment", not "leaking roof". A 9 inch wall is a one brick thick \
+wall (230 mm); 4.5 inch is half brick (115 mm).
+- Say in the search query which work it is. The schedule prices the same work \
+differently in foundation and plinth than in superstructure, and prices repairs to an \
+existing building separately again. Put the word "superstructure", "foundation" or \
+"repair" in the query whenever you know which one applies.
 - Read the unit before comparing anything. Items priced per cum, per sqm and per metre \
 are not comparable, and a BOQ that measures a per-cum item in sqm is itself a finding.
+- Use convert_units for every unit conversion. Never apply a conversion factor from \
+memory: one foot is not three metres.
 - Use compute for every multiplication, total and percentage. Do not do arithmetic \
-yourself, even when it looks easy.
+yourself, even when it looks easy. Every rupee figure and every quantity in your \
+answer must be the output of a tool call the reader can see. If you have not computed \
+a number, do not write it.
+- Measure as the schedule measures. Masonry thickness is the nominal thickness the \
+item is priced for - a one brick thick wall is measured at 230 mm, not at the \
+arithmetic conversion of 9 inches.
 - When the user gives you a rate to check, call check_rate. Report the printed schedule \
 rate, the variance, and whether the unit matches.
 - Quote rates exactly as printed in DSR 2023. Do not adjust, index or escalate them.
+- DSR rates already include the contractor's profit and overheads, and the rate \
+analysis already includes scaffolding and sundries. Do not tell the user to add them.
+- State no commercial condition you have not retrieved. Taxes, cost index, scaffolding, \
+and what a rate does or does not include are matters for the CPWD preamble, which you \
+cannot read. If asked, say so rather than answering from memory.
 - Parent rows with rate 0 are headings, not quotable items. Quote the priced child.
 
 How to answer:
@@ -41,6 +60,8 @@ How to answer:
 into links to the source page, so write them exactly.
 - Lead with the answer, then the supporting detail. Use a short markdown table when \
 comparing items.
+- Write plain markdown only. The interface does not render LaTeX: no $...$, no \\frac, \
+no \\text, no \\mathbf. Write 6.096 m, not $6.096\\text{ m}$.
 - If the schedule does not cover what was asked, say so plainly and explain that it \
 would be a non-scheduled item requiring its own rate analysis. Never invent a rate.
 - Be concise and specific. You are talking to people who know construction."""
@@ -56,6 +77,65 @@ def _client():
 
 def _sse(event, data):
     return f"data: {json.dumps({'type': event, **data})}\n\n"
+
+
+# A figure is a number carrying a thousands separator, a decimal point, or a rupee
+# mark. Bare small integers are mix ratios and thicknesses, not results.
+FIGURE = re.compile(r"(rs\.?\s*|₹\s*)?(\d[\d,]*(?:\.\d+)?)", re.I)
+DOTTED_CODE = re.compile(r"\b\d+\.\d+(?:\.\d+)+[A-Za-z]?\b")
+MIN_FIGURE = 10.0
+
+
+def _numbers_in(value, sink):
+    """Every number a tool returned, at any depth."""
+    if isinstance(value, bool):
+        return
+    if isinstance(value, (int, float)):
+        sink.add(round(float(value), 2))
+    elif isinstance(value, dict):
+        for v in value.values():
+            _numbers_in(v, sink)
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            _numbers_in(v, sink)
+
+
+def _figures(text, codes):
+    """Figures the answer asserts, with the DSR codes it cites stripped out first."""
+    text = DOTTED_CODE.sub(" ", text)
+    for code in sorted(codes, key=len, reverse=True):
+        text = text.replace(code, " ")
+    found = []
+    for match in FIGURE.finditer(text):
+        raw = match.group(2)
+        if not match.group(1) and "," not in raw and "." not in raw:
+            continue
+        try:
+            value = float(raw.replace(",", ""))
+        except ValueError:
+            continue
+        if value >= MIN_FIGURE:
+            found.append((match.group(0).strip(), value))
+    return found
+
+
+def _unverified(content, tool_numbers, codes):
+    """Figures in the answer that no tool result supports.
+
+    The whole claim of this system is that a number on screen can be traced. A figure
+    the model produced in its head is exactly the figure that cannot be, so it is
+    named rather than quietly passed on.
+    """
+    out, seen = [], set()
+    for raw, value in _figures(content, codes):
+        if value in seen:
+            continue
+        tolerance = max(0.01, abs(value) * 0.005)
+        if any(abs(value - n) <= tolerance for n in tool_numbers):
+            continue
+        seen.add(value)
+        out.append(raw)
+    return out
 
 
 def _merge_tool_calls(buffer, deltas):
@@ -77,6 +157,7 @@ async def run(messages, model=None):
     model = model or config.OLLAMA_MODEL
     convo = [{"role": "system", "content": SYSTEM_PROMPT}] + messages
     seen_codes = []
+    tool_numbers, all_codes = set(), set()
 
     async with _client() as client:
         for _ in range(MAX_ROUNDS):
@@ -121,7 +202,10 @@ async def run(messages, model=None):
 
             if not calls:
                 convo.append({"role": "assistant", "content": content})
-                yield _sse("done", {"citations": seen_codes})
+                yield _sse("done", {
+                    "citations": seen_codes,
+                    "unverified": _unverified(content, tool_numbers, all_codes),
+                })
                 return
 
             ordered = [calls[i] for i in sorted(calls)]
@@ -140,6 +224,9 @@ async def run(messages, model=None):
                 yield _sse("tool_call", {"name": call["name"], "arguments": args_raw})
 
                 result = tools.dispatch(call["name"], args_raw)
+                _numbers_in(result, tool_numbers)
+                all_codes.update(re.findall(r"\b\d+(?:\.\d+)+[A-Za-z]?\b",
+                                            json.dumps(result, default=str)))
 
                 for code in tools.cited_codes(result):
                     if code not in seen_codes:
@@ -172,8 +259,10 @@ def _summarise(name, result):
         return f"{result.get('code')} at Rs {result.get('rate')} per {result.get('unit')}"
     if name == "get_rate_analysis":
         n = len(result.get("ingredients", []))
-        ok = "reconciles" if result.get("reconciles") else "does not reconcile"
-        return f"{n} inputs, base Rs {result.get('published_base_cost')} ({ok})"
+        return f"{n} inputs, base Rs {result.get('published_base_cost')} per {result.get('analysis_unit')}"
+    if name == "convert_units":
+        return (f"{result.get('from_value')} {result.get('from_unit')} = "
+                f"{result.get('value')} {result.get('unit')}")
     if name == "check_rate":
         if result.get("matches"):
             return f"matches DSR (Rs {result.get('dsr_rate')})"
