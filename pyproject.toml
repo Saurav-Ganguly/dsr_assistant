@@ -1,0 +1,14 @@
+[project]
+name = "dsr-agent"
+version = "0.1.0"
+description = "Agentic RAG over CPWD DSR with source-page citation"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.34",
+    "httpx>=0.28",
+    "python-dotenv>=1.0",
+    "pymupdf>=1.25",
+    "chromadb>=0.6",
+    "sentence-transformers>=3.4",
+]

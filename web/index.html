@@ -1,0 +1,732 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DSR Audit Assistant</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='5' fill='%231B4D7E'/><rect x='7' y='14' width='18' height='5' rx='1' fill='%23F5B71A'/><rect x='7' y='8' width='18' height='2' rx='1' fill='%23fff' opacity='.55'/><rect x='7' y='23' width='12' height='2' rx='1' fill='%23fff' opacity='.55'/></svg>">
+<style>
+:root{
+  --paper:#F7F6F3; --panel:#FFFFFF; --sunk:#EFEDE8;
+  --ink:#16191D; --ink-2:#4A5157; --ink-3:#858D94;
+  --rule:#DDDAD3; --rule-2:#C9C5BC;
+  --accent:#1B4D7E; --accent-soft:#E7EEF5;
+  --mark:#F5B71A; --mark-soft:#FDF3D8;
+  --good:#1C6B56; --warn:#8F5C00; --bad:#9E3226;
+  --mono:ui-monospace,"Cascadia Mono","SF Mono",Menlo,Consolas,monospace;
+  --sans:"Segoe UI",-apple-system,BlinkMacSystemFont,Roboto,sans-serif;
+  --shadow:0 1px 2px rgba(20,25,31,.06),0 8px 24px rgba(20,25,31,.05);
+}
+@media (prefers-color-scheme:dark){
+  :root{
+    --paper:#101317; --panel:#171B20; --sunk:#1E232A;
+    --ink:#E8EAEC; --ink-2:#A8B0B8; --ink-3:#6F7880;
+    --rule:#282E36; --rule-2:#39414B;
+    --accent:#6FA8DC; --accent-soft:#1B2733;
+    --mark:#F5B71A; --mark-soft:#332A12;
+    --good:#5FBFA3; --warn:#D9A441; --bad:#E0776A;
+    --shadow:0 1px 2px rgba(0,0,0,.3),0 8px 24px rgba(0,0,0,.28);
+  }
+}
+:root[data-theme="light"]{
+  --paper:#F7F6F3; --panel:#FFFFFF; --sunk:#EFEDE8;
+  --ink:#16191D; --ink-2:#4A5157; --ink-3:#858D94;
+  --rule:#DDDAD3; --rule-2:#C9C5BC;
+  --accent:#1B4D7E; --accent-soft:#E7EEF5;
+  --mark:#F5B71A; --mark-soft:#FDF3D8;
+  --good:#1C6B56; --warn:#8F5C00; --bad:#9E3226;
+  --shadow:0 1px 2px rgba(20,25,31,.06),0 8px 24px rgba(20,25,31,.05);
+}
+:root[data-theme="dark"]{
+  --paper:#101317; --panel:#171B20; --sunk:#1E232A;
+  --ink:#E8EAEC; --ink-2:#A8B0B8; --ink-3:#6F7880;
+  --rule:#282E36; --rule-2:#39414B;
+  --accent:#6FA8DC; --accent-soft:#1B2733;
+  --mark:#F5B71A; --mark-soft:#332A12;
+  --good:#5FBFA3; --warn:#D9A441; --bad:#E0776A;
+  --shadow:0 1px 2px rgba(0,0,0,.3),0 8px 24px rgba(0,0,0,.28);
+}
+
+*{box-sizing:border-box;margin:0;padding:0}
+html{height:100%}
+body{
+  background:var(--paper);color:var(--ink);font-family:var(--sans);
+  font-size:15px;line-height:1.55;-webkit-font-smoothing:antialiased;
+  /* Pinned to the visible viewport rather than sized with vh/dvh. Browser infobars
+     are not always subtracted from those units, which makes the app lay out taller
+     than the window: the composer drops below the fold and the panes never become
+     scrollers because nothing thinks it is overflowing. inset:0 cannot drift.
+     Rows and an explicit column: a grid's implicit column is auto-sized, so without
+     one the body widens to its content and the right pane runs off screen. */
+  position:fixed;inset:0;
+  display:grid;grid-template-rows:auto minmax(0,1fr);
+  grid-template-columns:minmax(0,1fr);
+  overflow:hidden;
+}
+
+/* ---------- masthead ---------- */
+header{
+  display:flex;align-items:center;gap:14px;padding:10px 18px;
+  border-bottom:1px solid var(--rule);background:var(--panel);min-width:0;
+}
+.brand{display:flex;align-items:baseline;gap:10px;min-width:0;flex:0 1 auto;overflow:hidden}
+.brand h1{
+  font-family:var(--mono);font-size:14px;font-weight:600;letter-spacing:.14em;
+  text-transform:uppercase;white-space:nowrap;
+}
+.brand .sub{
+  font-family:var(--mono);font-size:11px;color:var(--ink-3);letter-spacing:.06em;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.spacer{flex:1}
+.stat{
+  font-family:var(--mono);font-size:11px;color:var(--ink-3);
+  letter-spacing:.05em;display:flex;gap:14px;white-space:nowrap;
+  min-width:0;overflow:hidden;flex:0 1 auto;
+}
+.stat b{color:var(--ink-2);font-weight:600}
+/* Nothing in the masthead may push the layout wider than the window. */
+@media (max-width:1180px){.stat span:nth-child(2){display:none}}
+@media (max-width:1000px){.stat{display:none}}
+@media (max-width:720px){.brand .sub{display:none}}
+.iconbtn{
+  border:1px solid var(--rule);background:var(--panel);color:var(--ink-2);
+  border-radius:7px;width:32px;height:30px;cursor:pointer;font-size:14px;
+  display:grid;place-items:center;
+}
+.iconbtn:hover{border-color:var(--rule-2);color:var(--ink)}
+.iconbtn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+/* ---------- layout ---------- */
+main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);min-height:0;min-width:0}
+.pane{
+  display:grid;grid-template-rows:auto minmax(0,1fr) auto;
+  min-width:0;min-height:0;
+}
+.pane + .pane{border-left:1px solid var(--rule);grid-template-rows:auto minmax(0,1fr)}
+
+/* Below this the two panes cannot both be useful, so the source becomes an
+   overlay the chat can summon, and the conversation keeps the full window. */
+@media (max-width:900px){
+  main{grid-template-columns:minmax(0,1fr)}
+  .pane + .pane{
+    position:fixed;inset:0;z-index:20;background:var(--panel);
+    border-left:0;display:none;
+  }
+  body.showsource .pane + .pane{display:grid}
+  #closesrc{display:grid}
+}
+#closesrc{display:none}
+
+.panehead{
+  display:flex;align-items:center;gap:10px;padding:8px 16px;flex:none;
+  border-bottom:1px solid var(--rule);background:var(--panel);min-height:42px;
+}
+.panehead h2{
+  font-family:var(--mono);font-size:10.5px;font-weight:600;letter-spacing:.16em;
+  text-transform:uppercase;color:var(--ink-3);
+}
+
+/* ---------- transcript ---------- */
+#log{min-height:0;overflow-y:auto;overflow-x:hidden;padding:22px 20px 8px;scroll-behavior:smooth}
+.turn{max-width:760px;margin:0 auto 26px}
+.who{
+  font-family:var(--mono);font-size:10px;letter-spacing:.16em;text-transform:uppercase;
+  color:var(--ink-3);margin-bottom:7px;
+}
+.bubble-user{
+  background:var(--accent-soft);border:1px solid var(--rule);
+  border-radius:3px 12px 12px 12px;padding:11px 14px;color:var(--ink);
+}
+.prose{color:var(--ink)}
+.prose p{margin:0 0 10px}
+.prose p:last-child{margin-bottom:0}
+.prose ul,.prose ol{margin:0 0 10px 20px}
+.prose li{margin:3px 0}
+.prose strong{font-weight:650}
+.prose h3{font-size:14px;margin:14px 0 6px;font-weight:650}
+.prose code{
+  font-family:var(--mono);font-size:.88em;background:var(--sunk);
+  border:1px solid var(--rule);border-radius:4px;padding:1px 5px;
+}
+.tablewrap{overflow-x:auto;margin:0 0 12px}
+.prose table{border-collapse:collapse;font-size:13.5px;min-width:100%}
+.prose th,.prose td{
+  border-bottom:1px solid var(--rule);padding:6px 12px 6px 0;text-align:left;
+  white-space:nowrap;
+}
+.prose th{
+  font-family:var(--mono);font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;
+  color:var(--ink-3);font-weight:600;border-bottom:1px solid var(--rule-2);
+}
+.prose td{font-variant-numeric:tabular-nums}
+
+/* code citation chips */
+.cite{
+  font-family:var(--mono);font-size:.87em;font-weight:600;
+  color:var(--accent);background:var(--accent-soft);
+  border:1px solid transparent;border-radius:4px;padding:1px 6px;
+  cursor:pointer;white-space:nowrap;
+}
+.cite:hover{border-color:var(--accent)}
+.cite.active{background:var(--mark-soft);color:var(--warn);border-color:var(--mark)}
+.cite:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+
+/* ---------- agent activity trail ---------- */
+.trail{
+  border-left:2px solid var(--rule-2);margin:0 0 12px;padding:2px 0 2px 12px;
+  display:flex;flex-direction:column;gap:5px;
+}
+.step{
+  font-family:var(--mono);font-size:11.5px;color:var(--ink-3);
+  display:flex;gap:8px;align-items:baseline;line-height:1.45;
+}
+.step .tname{color:var(--ink-2);font-weight:600;white-space:nowrap}
+.step .targ{color:var(--ink-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.step.result .tname{color:var(--good)}
+.thinking{
+  font-family:var(--mono);font-size:11px;color:var(--ink-3);
+  display:flex;align-items:center;gap:8px;
+}
+.dot{
+  width:6px;height:6px;border-radius:50%;background:var(--mark);
+  animation:pulse 1.1s ease-in-out infinite;
+}
+@keyframes pulse{0%,100%{opacity:.25;transform:scale(.8)}50%{opacity:1;transform:scale(1.15)}}
+@media (prefers-reduced-motion:reduce){.dot{animation:none;opacity:.7}}
+
+.err{
+  border:1px solid var(--bad);border-left-width:3px;border-radius:4px;
+  padding:9px 12px;color:var(--bad);font-size:13px;background:var(--panel);
+}
+
+/* ---------- welcome ---------- */
+.welcome{max-width:760px;margin:6px auto 0}
+.welcome h3{
+  font-family:var(--mono);font-size:11px;letter-spacing:.15em;text-transform:uppercase;
+  color:var(--ink-3);font-weight:600;margin-bottom:12px;
+}
+.welcome p{color:var(--ink-2);font-size:14px;margin-bottom:18px;max-width:60ch}
+.seeds{display:flex;flex-direction:column;gap:7px}
+.seed{
+  text-align:left;background:var(--panel);border:1px solid var(--rule);
+  border-radius:8px;padding:10px 13px;cursor:pointer;color:var(--ink);
+  font-family:inherit;font-size:13.5px;line-height:1.45;transition:border-color .12s;
+}
+.seed:hover{border-color:var(--accent)}
+.seed:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.seed .tag{
+  display:block;font-family:var(--mono);font-size:9.5px;letter-spacing:.13em;
+  text-transform:uppercase;color:var(--ink-3);margin-bottom:3px;
+}
+
+/* ---------- composer ---------- */
+.composer{
+  padding:12px 20px 14px;border-top:1px solid var(--rule);background:var(--panel);
+  box-shadow:0 -8px 20px -18px rgba(0,0,0,.5);
+}
+.cbox{
+  max-width:760px;margin:0 auto;display:flex;gap:9px;align-items:flex-end;
+  border:1px solid var(--rule-2);border-radius:11px;background:var(--paper);
+  padding:8px 8px 8px 13px;transition:border-color .12s;
+}
+.cbox:focus-within{border-color:var(--accent)}
+#input{
+  flex:1;border:0;background:transparent;color:var(--ink);font-family:inherit;
+  font-size:14.5px;line-height:1.5;resize:none;max-height:150px;outline:none;
+}
+#send{
+  border:0;background:var(--accent);color:#fff;border-radius:8px;
+  padding:8px 15px;font-family:var(--mono);font-size:11.5px;font-weight:600;
+  letter-spacing:.09em;text-transform:uppercase;cursor:pointer;flex:none;
+}
+#send:disabled{opacity:.4;cursor:not-allowed}
+#send:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+.hint{
+  max-width:760px;margin:7px auto 0;font-family:var(--mono);font-size:10.5px;
+  color:var(--ink-3);letter-spacing:.04em;
+}
+
+/* ---------- source pane ---------- */
+.srcbar{display:flex;align-items:center;gap:8px;flex:1;min-width:0}
+.srccode{
+  font-family:var(--mono);font-size:12px;font-weight:600;color:var(--ink);
+  background:var(--mark-soft);border:1px solid var(--mark);border-radius:4px;
+  padding:2px 7px;white-space:nowrap;
+}
+.srcmeta{
+  font-family:var(--mono);font-size:11px;color:var(--ink-3);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.zoom{display:flex;gap:4px;flex:none;align-items:center}
+.zlevel{
+  font-family:var(--mono);font-size:11px;color:var(--ink-3);
+  min-width:38px;text-align:center;font-variant-numeric:tabular-nums;
+}
+#viewer{
+  min-height:0;min-width:0;overflow:auto;background:var(--sunk);padding:16px;
+  overscroll-behavior:contain;
+}
+.sheet{
+  position:relative;margin:0 auto;background:#fff;box-shadow:var(--shadow);
+  border-radius:2px;width:100%;
+}
+.iconbtn.on{border-color:var(--accent);color:var(--accent);background:var(--accent-soft)}
+.sheet img{display:block;width:100%;height:auto;border-radius:2px}
+.marker{
+  position:absolute;border:2px solid var(--mark);border-radius:2px;
+  background:rgba(245,183,26,.13);pointer-events:none;
+  box-shadow:0 0 0 3px rgba(245,183,26,.16);
+}
+.marker.flash{animation:flash 1.5s ease-out 1}
+@keyframes flash{
+  0%{box-shadow:0 0 0 3px rgba(245,183,26,.16)}
+  25%{box-shadow:0 0 0 12px rgba(245,183,26,.42)}
+  100%{box-shadow:0 0 0 3px rgba(245,183,26,.16)}
+}
+@media (prefers-reduced-motion:reduce){.marker.flash{animation:none}}
+.empty{
+  height:100%;display:grid;place-content:center;justify-items:center;gap:18px;
+  text-align:center;padding:32px;color:var(--ink-3);
+}
+/* A miniature of the schedule page, so the pane shows what it is for. */
+.empty .glyph{
+  width:132px;height:172px;border:1px solid var(--rule-2);border-radius:2px;
+  background:var(--panel);box-shadow:var(--shadow);padding:14px 12px;
+  display:flex;flex-direction:column;gap:6px;
+}
+.empty .glyph i{display:block;height:3px;border-radius:1px;background:var(--rule-2);opacity:.75}
+.empty .glyph i:nth-child(1){width:56%;align-self:center;height:4px;margin-bottom:3px}
+.empty .glyph i:nth-child(3){width:82%}
+.empty .glyph i:nth-child(4){width:68%}
+.empty .glyph i:nth-child(6){width:74%}
+.empty .glyph i:nth-child(7){width:60%}
+.empty .glyph .row{
+  height:11px;border-radius:1px;background:var(--mark-soft);
+  border:1.5px solid var(--mark);
+}
+.empty h4{
+  font-family:var(--mono);font-size:11px;letter-spacing:.15em;text-transform:uppercase;
+  color:var(--ink-2);font-weight:600;
+}
+.empty p{font-size:13px;max-width:33ch;line-height:1.65;color:var(--ink-3)}
+
+::-webkit-scrollbar{width:11px;height:11px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:var(--rule-2);border-radius:6px;border:3px solid var(--paper)}
+#viewer::-webkit-scrollbar-thumb{border-color:var(--sunk)}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="brand">
+    <h1>DSR Audit Assistant</h1>
+    <span class="sub">CPWD Delhi Schedule of Rates 2023 &middot; Civil</span>
+  </div>
+  <div class="spacer"></div>
+  <div class="stat" id="stat"></div>
+  <button class="iconbtn" id="theme" title="Toggle theme" aria-label="Toggle theme">&#9681;</button>
+  <button class="iconbtn" id="reset" title="New conversation" aria-label="New conversation">&#8635;</button>
+</header>
+
+<main>
+  <section class="pane">
+    <div class="panehead"><h2>Conversation</h2></div>
+    <div id="log"></div>
+    <div class="composer">
+      <div class="cbox">
+        <textarea id="input" rows="1" placeholder="Ask about any DSR item, rate, or rate analysis..."></textarea>
+        <button id="send">Ask</button>
+      </div>
+      <div class="hint">Enter to send &middot; Shift+Enter for a new line &middot; click any item code to open its page in the schedule</div>
+    </div>
+  </section>
+
+  <section class="pane">
+    <div class="panehead">
+      <h2>Source</h2>
+      <div class="srcbar" id="srcbar"></div>
+      <div class="zoom">
+        <button class="iconbtn" id="fit" title="Fit whole page">Fit</button>
+        <button class="iconbtn" id="zout" title="Zoom out">&minus;</button>
+        <span class="zlevel" id="zlevel">100%</span>
+        <button class="iconbtn" id="zin" title="Zoom in">+</button>
+        <button class="iconbtn" id="closesrc" title="Close source">&times;</button>
+      </div>
+    </div>
+    <div id="viewer"></div>
+  </section>
+</main>
+
+<script>
+const $ = s => document.querySelector(s);
+const log = $("#log"), input = $("#input"), send = $("#send"), viewer = $("#viewer");
+let history = [], busy = false, activeCode = null;
+
+/* Viewer sizing. "fit" shows the whole page, which is what you want when checking a
+   citation; zooming switches to a manual width and the page then scrolls. */
+let zoom = { mode: "fit", width: 0 }, sourceMeta = null;
+
+/* Codes the tools actually returned this turn. Only these become links: a rate of
+   347.05 and a variance of 15.26 percent are also "digits dot digits", and turning
+   those into item codes both breaks the number and opens the wrong page. */
+let citedCodes = new Set();
+
+/* ---------- theme ---------- */
+const saved = localStorage.getItem("dsr-theme");
+if (saved) document.documentElement.dataset.theme = saved;
+$("#theme").onclick = () => {
+  const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+  const cur = document.documentElement.dataset.theme || (dark ? "dark" : "light");
+  const next = cur === "dark" ? "light" : "dark";
+  document.documentElement.dataset.theme = next;
+  localStorage.setItem("dsr-theme", next);
+};
+
+/* ---------- tiny markdown renderer ---------- */
+const esc = s => String(s).replace(/[&<>]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));
+
+function inline(s){
+  s = esc(s);
+  s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
+  s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  s = s.replace(/(?<![\w.,])(\d+\.\d+(?:\.\d+)*[A-Z]?)(?![\w.,])/g,
+    (m, code) => citedCodes.has(code)
+      ? `<span class="cite" role="button" tabindex="0" data-code="${code}">${code}</span>`
+      : m);
+  return s;
+}
+
+function markdown(src){
+  const lines = src.split("\n");
+  let out = "", i = 0, list = null;
+  const closeList = () => { if (list) { out += `</${list}>`; list = null; } };
+
+  while (i < lines.length){
+    const raw = lines[i], line = raw.trim();
+    if (!line){ closeList(); i++; continue; }
+
+    if (line.startsWith("|") && (lines[i+1]||"").trim().match(/^\|[\s:|-]+\|$/)){
+      closeList();
+      const cells = r => r.trim().replace(/^\||\|$/g,"").split("|").map(c=>c.trim());
+      const head = cells(line);
+      i += 2;
+      let body = "";
+      while (i < lines.length && lines[i].trim().startsWith("|")){
+        body += "<tr>" + cells(lines[i]).map(c=>`<td>${inline(c)}</td>`).join("") + "</tr>";
+        i++;
+      }
+      out += `<div class="tablewrap"><table><thead><tr>` +
+             head.map(h=>`<th>${inline(h)}</th>`).join("") +
+             `</tr></thead><tbody>${body}</tbody></table></div>`;
+      continue;
+    }
+
+    let m;
+    if ((m = line.match(/^#{1,4}\s+(.*)$/))){
+      closeList(); out += `<h3>${inline(m[1])}</h3>`; i++; continue;
+    }
+    if ((m = line.match(/^[-*]\s+(.*)$/))){
+      if (list !== "ul"){ closeList(); out += "<ul>"; list = "ul"; }
+      out += `<li>${inline(m[1])}</li>`; i++; continue;
+    }
+    if ((m = line.match(/^\d+[.)]\s+(.*)$/))){
+      if (list !== "ol"){ closeList(); out += "<ol>"; list = "ol"; }
+      out += `<li>${inline(m[1])}</li>`; i++; continue;
+    }
+    closeList();
+    let para = line; i++;
+    while (i < lines.length && lines[i].trim() && !lines[i].trim().match(/^([-*]\s|\d+[.)]\s|#|\|)/)){
+      para += " " + lines[i].trim(); i++;
+    }
+    out += `<p>${inline(para)}</p>`;
+  }
+  closeList();
+  return out;
+}
+
+/* ---------- transcript ---------- */
+function turn(role){
+  const el = document.createElement("div");
+  el.className = "turn";
+  el.innerHTML = `<div class="who">${role}</div>`;
+  log.appendChild(el);
+  return el;
+}
+const atBottom = () => log.scrollHeight - log.scrollTop - log.clientHeight < 120;
+function scroll(force){ if (force || atBottom()) log.scrollTop = log.scrollHeight; }
+
+const SEEDS = [
+  ["Lookup", "What is the DSR rate for 12 mm cement plaster 1:4 in fine sand?"],
+  ["Rate analysis", "Break down what goes into the rate for item 6.26.1 and show the labour and material inputs."],
+  ["BOQ audit", "A BOQ has item 13.1.1, 250 sqm at Rs 400 per sqm. Is the rate as per DSR, and what should the amount be?"],
+  ["Domain reasoning", "I need to price a 9 inch thick brick wall in superstructure. Which DSR item applies and at what rate?"]
+];
+
+function welcome(){
+  const el = document.createElement("div");
+  el.className = "welcome";
+  el.innerHTML =
+    `<h3>Ask in plain English</h3>
+     <p>Searches 4,192 civil items and 2,800 published rate analyses. Every figure is
+        read from the schedule, never generated, and shown on its source page.</p>
+     <div class="seeds">` +
+    SEEDS.map(([t,q]) => `<button class="seed"><span class="tag">${t}</span>${esc(q)}</button>`).join("") +
+    `</div>`;
+  log.appendChild(el);
+  el.querySelectorAll(".seed").forEach((b,i) => b.onclick = () => { input.value = SEEDS[i][1]; ask(); });
+}
+
+/* ---------- source pane ---------- */
+const PAGE_GLYPH =
+  `<div class="glyph"><i></i><i></i><i></i><i></i><div class="row"></div><i></i><i></i></div>`;
+
+function emptyPane(title, msg){
+  viewer.innerHTML =
+    `<div class="empty">${PAGE_GLYPH}<h4>${esc(title)}</h4><p>${esc(msg)}</p></div>`;
+}
+
+async function openSource(code){
+  document.querySelectorAll(".cite").forEach(c =>
+    c.classList.toggle("active", c.dataset.code === code));
+  activeCode = code;
+  document.body.classList.add("showsource");
+  $("#srcbar").innerHTML =
+    `<span class="srccode">${esc(code)}</span><span class="srcmeta">loading page...</span>`;
+
+  let meta;
+  try {
+    const r = await fetch(`/api/source/${encodeURIComponent(code)}`);
+    if (!r.ok) throw new Error("not located");
+    meta = await r.json();
+  } catch {
+    $("#srcbar").innerHTML =
+      `<span class="srccode">${esc(code)}</span><span class="srcmeta">not located in the source PDF</span>`;
+    emptyPane("Page not located",
+      "This item was not found in the published volumes. Its rate still comes from the schedule, but there is no page to show.");
+    return;
+  }
+
+  sourceMeta = meta;
+  $("#srcbar").innerHTML =
+    `<span class="srccode">${esc(code)}</span>` +
+    `<span class="srcmeta">CPWD DSR 2023 Civil &middot; Volume ${meta.volume} &middot; page ${meta.pdf_page}</span>`;
+
+  const h = meta.highlight;
+  viewer.innerHTML =
+    `<div class="sheet">
+       <img alt="DSR page ${meta.pdf_page} showing item ${esc(code)}"
+            src="/api/page/${encodeURIComponent(code)}.png?mark=false&dpi=170">
+       <div class="marker flash" style="left:${h.left*100}%;top:${h.top*100}%;
+            width:${h.width*100}%;height:${h.height*100}%"></div>
+     </div>`;
+
+  applyZoom();
+  viewer.querySelector("img").onload = applyZoom;
+}
+
+/* Available space inside the viewer, less its padding. Clamped to the window so a
+   mis-measured pane can never feed back into an ever-widening page. */
+function room(){
+  const cs = getComputedStyle(viewer);
+  const padX = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
+  const padY = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom);
+  return {
+    w: Math.max(200, Math.min(viewer.clientWidth, innerWidth) - padX),
+    h: Math.max(200, Math.min(viewer.clientHeight, innerHeight) - padY)
+  };
+}
+
+function applyZoom(){
+  const sheet = viewer.querySelector(".sheet");
+  if (!sheet || !sourceMeta) return;
+  const { w, h } = room();
+  const aspect = sourceMeta.aspect || 0.707;
+
+  const fitWidth = Math.min(w, h * aspect);
+  let width;
+  if (zoom.mode === "fit")        width = fitWidth;
+  else if (zoom.mode === "width") width = w;
+  else                            width = Math.max(320, Math.min(2400, zoom.width));
+
+  sheet.style.width = Math.round(width) + "px";
+  $("#fit").classList.toggle("on", zoom.mode === "fit");
+  // 100% is the whole page in view, which is the reading most people expect here.
+  $("#zlevel").textContent = Math.round(100 * width / fitWidth) + "%";
+
+  // Only chase the marker when the page is too tall to see at once.
+  if (zoom.mode !== "fit"){
+    const mk = viewer.querySelector(".marker");
+    if (mk) requestAnimationFrame(() => {
+      const top = mk.offsetTop - viewer.clientHeight * 0.38;
+      viewer.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
+    });
+  }
+}
+
+function rezoom(factor){
+  const cur = viewer.querySelector(".sheet")?.getBoundingClientRect().width || room().w;
+  zoom = { mode: "manual", width: cur * factor };
+  applyZoom();
+}
+$("#zin").onclick  = () => rezoom(1.25);
+$("#zout").onclick = () => rezoom(0.8);
+$("#fit").onclick  = () => { zoom = { mode: "fit", width: 0 }; applyZoom(); };
+$("#closesrc").onclick = () => document.body.classList.remove("showsource");
+addEventListener("keydown", e => {
+  if (e.key === "Escape") document.body.classList.remove("showsource");
+});
+addEventListener("resize", () => { if (zoom.mode !== "manual") applyZoom(); });
+
+document.addEventListener("click", e => {
+  const c = e.target.closest(".cite");
+  if (c) openSource(c.dataset.code);
+});
+document.addEventListener("keydown", e => {
+  if ((e.key === "Enter" || e.key === " ") && e.target.classList?.contains("cite")){
+    e.preventDefault(); openSource(e.target.dataset.code);
+  }
+});
+
+/* ---------- the turn ---------- */
+async function ask(){
+  const text = input.value.trim();
+  if (!text || busy) return;
+  busy = true; send.disabled = true;
+  input.value = ""; input.style.height = "auto";
+  document.querySelector(".welcome")?.remove();
+
+  const u = turn("You");
+  u.innerHTML += `<div class="bubble-user">${esc(text)}</div>`;
+  history.push({ role: "user", content: text });
+  scroll(true);
+
+  const a = turn("Assistant");
+  const trail = document.createElement("div");
+  trail.className = "trail";
+  trail.innerHTML = `<div class="thinking"><span class="dot"></span>reading the schedule</div>`;
+  a.appendChild(trail);
+  const prose = document.createElement("div");
+  prose.className = "prose";
+  a.appendChild(prose);
+  scroll(true);
+
+  let answer = "", first = null;
+
+  try {
+    const resp = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ messages: history })
+    });
+    if (!resp.ok) throw new Error(`server returned ${resp.status}`);
+
+    const reader = resp.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+
+    while (true){
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      const parts = buf.split("\n\n");
+      buf = parts.pop();
+
+      for (const part of parts){
+        const line = part.split("\n").find(l => l.startsWith("data: "));
+        if (!line) continue;
+        let ev;
+        try { ev = JSON.parse(line.slice(6)); } catch { continue; }
+
+        if (ev.type === "tool_call"){
+          trail.querySelector(".thinking")?.remove();
+          let arg = "";
+          try {
+            const o = JSON.parse(ev.arguments || "{}");
+            arg = o.query || o.code || o.expression || o.chapter_number || "";
+          } catch {}
+          const s = document.createElement("div");
+          s.className = "step";
+          s.innerHTML = `<span class="tname">${esc(ev.name)}</span><span class="targ">${esc(arg)}</span>`;
+          trail.appendChild(s);
+          scroll();
+        }
+        else if (ev.type === "tool_result"){
+          const s = document.createElement("div");
+          s.className = "step result";
+          s.innerHTML = `<span class="tname">&#8627;</span><span class="targ">${esc(ev.summary || "")}</span>`;
+          trail.appendChild(s);
+          (ev.citations || []).forEach(c => citedCodes.add(c));
+          if (!first && ev.citations?.length) first = ev.citations[0];
+          scroll();
+        }
+        else if (ev.type === "token"){
+          answer += ev.text;
+          prose.innerHTML = markdown(answer);
+          scroll();
+        }
+        else if (ev.type === "error"){
+          const e = document.createElement("div");
+          e.className = "err";
+          e.textContent = ev.message;
+          a.appendChild(e);
+          scroll(true);
+        }
+      }
+    }
+  } catch (err){
+    const e = document.createElement("div");
+    e.className = "err";
+    e.textContent = "Could not reach the assistant: " + err.message;
+    a.appendChild(e);
+  }
+
+  trail.querySelector(".thinking")?.remove();
+  if (!trail.children.length) trail.remove();
+
+  if (answer){
+    history.push({ role: "assistant", content: answer });
+    const inAnswer = prose.querySelector(".cite")?.dataset.code;
+    const show = inAnswer || first;
+    if (show && show !== activeCode) openSource(show);
+  }
+
+  busy = false; send.disabled = false; input.focus();
+  scroll();
+}
+
+/* ---------- composer ---------- */
+send.onclick = ask;
+input.addEventListener("keydown", e => {
+  if (e.key === "Enter" && !e.shiftKey){ e.preventDefault(); ask(); }
+});
+input.addEventListener("input", () => {
+  input.style.height = "auto";
+  input.style.height = Math.min(input.scrollHeight, 150) + "px";
+});
+function resetSource(){
+  emptyPane("Source verification",
+    "When the assistant quotes a rate, the CPWD page it came from opens here with that item's row marked.");
+  $("#srcbar").innerHTML = "";
+  sourceMeta = null;
+}
+
+$("#reset").onclick = () => {
+  history = []; log.innerHTML = ""; activeCode = null; citedCodes = new Set();
+  resetSource(); welcome(); input.focus();
+};
+
+fetch("/api/health").then(r => r.json()).then(d => {
+  $("#stat").innerHTML =
+    `<span><b>${d.items.toLocaleString()}</b> items</span>` +
+    `<span><b>2,800</b> rate analyses</span>` +
+    `<span>${esc(d.model)}</span>`;
+}).catch(() => {});
+
+resetSource();
+welcome();
+input.focus();
+</script>
+</body>
+</html>

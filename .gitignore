@@ -1,0 +1,13 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+
+# Built indexes. Both are derived from the source data by scripts/, and the
+# Chroma store alone is 35 MB. See README, "Build the indexes".
+data/
+
+# Local scratch
+.playwright-mcp/
+screenshots/
+*.log
