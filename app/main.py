@@ -136,7 +136,14 @@ def page_png(code: str, dpi: int = 130, mark: bool = True):
 
 @app.get("/")
 def index():
-    return FileResponse(os.path.join(WEB_DIR, "index.html"))
+    # FileResponse sends only Last-Modified and an ETag. With no Cache-Control the
+    # browser is free to apply heuristic freshness and serve the page from cache
+    # without revalidating, so an edited interface keeps showing the old build.
+    # no-cache still allows the cache, but forces the ETag check first.
+    return FileResponse(
+        os.path.join(WEB_DIR, "index.html"),
+        headers={"Cache-Control": "no-cache"},
+    )
 
 
 app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
