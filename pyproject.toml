@@ -11,4 +11,11 @@ dependencies = [
     "pymupdf>=1.25",
     "chromadb>=0.6",
     "sentence-transformers>=3.4",
+    "openpyxl>=3.1.5",
+    "python-multipart>=0.0.32",
+]
+
+[dependency-groups]
+dev = [
+    "playwright>=1.62.0",
 ]

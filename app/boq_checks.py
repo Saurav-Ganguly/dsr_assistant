@@ -1,0 +1,357 @@
+"""Deterministic checks for a parsed BOQ against the printed DSR schedule."""
+
+from dataclasses import dataclass, field
+import re
+import string
+
+from . import tools, retrieval
+from .boq_parse import BoqRow, Edition, RowKind
+
+
+_FILLERS = {
+    "providing", "laying", "position", "including", "etc", "all", "work", "works",
+    "complete", "as", "per", "the", "of", "in", "and", "or", "with", "for", "a",
+    "an", "to", "at", "by", "on",
+}
+
+_DESCRIPTION_SCORE_THRESHOLD = 0.35
+_RELATIVE_TOLERANCE = 0.005
+_ABSOLUTE_FLOOR = 0.01
+
+
+@dataclass
+class Finding:
+    excel_row: int | None
+    code: str | None
+    check: str
+    severity: str
+    message: str
+    detail: dict
+
+
+def _normalise_unit(unit: str | None) -> str | None:
+    """Return a comparable form of a unit string."""
+    if unit is None:
+        return None
+    text = unit.strip().lower().rstrip(".")
+    if text in ("metre", "mtr", "meter"):
+        return "metre"
+    if text in ("each", "no", "nos", "number"):
+        return "each"
+    if text == "mt":
+        return "mt"
+    if text in ("job", "per job"):
+        return "job"
+    if text in ("hour", "hours", "hr", "hrs"):
+        return "hours"
+    if text == "sqmtr":
+        return "sqm"
+    if text == "cumtr":
+        return "cum"
+    return text
+
+
+def _close(a: float | None, b: float | None) -> bool:
+    """Compare two numbers with a relative tolerance plus an absolute floor."""
+    if a is None or b is None:
+        return False
+    diff = abs(a - b)
+    if diff < _ABSOLUTE_FLOOR:
+        return True
+    return diff <= _RELATIVE_TOLERANCE * max(abs(a), abs(b), 1.0)
+
+
+def _significant_words(text: str | None) -> set[str]:
+    """Lowercase significant words from a description, stripped of punctuation."""
+    if not text:
+        return set()
+    text = text.translate(str.maketrans("", "", string.punctuation))
+    return {w for w in text.lower().split() if w and w not in _FILLERS}
+
+
+def _description_score(boq: str | None, schedule: str | None) -> float:
+    """Overlap score between two descriptions based on shared significant words."""
+    boq_words = _significant_words(boq)
+    schedule_words = _significant_words(schedule)
+    if not boq_words or not schedule_words:
+        return 0.0
+    shared = boq_words & schedule_words
+    shorter = min(len(boq_words), len(schedule_words))
+    return len(shared) / shorter
+
+
+def _resolvable_code(code: str | None) -> tuple[bool, bool]:
+    """Return (resolvable, composite_or_non_dsr)."""
+    if not code:
+        return False, True
+    stripped = code.strip()
+    if stripped in ("A/R", "M/R") or "+" in stripped:
+        return False, True
+    return True, False
+
+
+def _row_finding(row: BoqRow, check: str, severity: str, message: str, detail: dict) -> Finding:
+    return Finding(
+        excel_row=row.excel_row,
+        code=row.code,
+        check=check,
+        severity=severity,
+        message=message,
+        detail=detail,
+    )
+
+
+def _check_unresolvable(row: BoqRow) -> Finding | None:
+    resolvable, _ = _resolvable_code(row.code)
+    if not resolvable:
+        return _row_finding(
+            row,
+            "unresolvable-code",
+            "info",
+            "Code is blank, A/R, M/R or composite; row needs its own rate analysis.",
+            {"code": row.code},
+        )
+    return None
+
+
+def _check_unknown(row: BoqRow, item: dict | None) -> Finding | None:
+    if item is not None and "error" not in item:
+        return None
+    return _row_finding(
+        row,
+        "unknown-code",
+        "finding",
+        f"Code {row.code} is not present in the DSR 2023 schedule.",
+        {"code": row.code},
+    )
+
+
+def _check_heading_priced(row: BoqRow, item: dict | None) -> Finding | None:
+    if item is None or "error" in item:
+        return None
+    rate = item.get("rate")
+    if rate is None or rate == 0:
+        return _row_finding(
+            row,
+            "heading-priced",
+            "finding",
+            f"Code {row.code} is a zero-rated heading and should not be priced.",
+            {"schedule_rate": rate},
+        )
+    return None
+
+
+def _check_quarantined(row: BoqRow) -> Finding | None:
+    if not row.code or row.code not in retrieval.quarantined():
+        return None
+    return _row_finding(
+        row,
+        "quarantined-code",
+        "finding",
+        f"Code {row.code} is quarantined because its stored rate is not a schedule rate.",
+        {"code": row.code},
+    )
+
+
+def _check_description_mismatch(row: BoqRow, item: dict | None) -> Finding | None:
+    if item is None or "error" in item:
+        return None
+    schedule = item.get("full_description") or item.get("description")
+    score = _description_score(row.description, schedule)
+    if score < _DESCRIPTION_SCORE_THRESHOLD:
+        return _row_finding(
+            row,
+            "description-mismatch",
+            "finding",
+            f"BOQ description does not match the schedule description for {row.code}.",
+            {
+                "code": row.code,
+                "description_score": round(score, 4),
+                "boq_description": row.description,
+                "schedule_description": schedule,
+            },
+        )
+    return None
+
+
+def _check_unit_mismatch(row: BoqRow, item: dict | None) -> Finding | None:
+    if item is None or "error" in item:
+        return None
+    boq_unit = _normalise_unit(row.unit)
+    schedule_unit = _normalise_unit(item.get("unit"))
+    if boq_unit is None or schedule_unit is None:
+        return None
+    if boq_unit == schedule_unit:
+        return None
+    return _row_finding(
+        row,
+        "unit-mismatch",
+        "finding",
+        f"BOQ unit {row.unit!r} does not match the schedule unit {item['unit']!r} for {row.code}.",
+        {
+            "code": row.code,
+            "boq_unit": row.unit,
+            "schedule_unit": item.get("unit"),
+            "normalised_boq_unit": boq_unit,
+            "normalised_schedule_unit": schedule_unit,
+        },
+    )
+
+
+def _check_rate_variance(row: BoqRow, item: dict | None, edition: Edition) -> Finding | None:
+    if edition.year != 2023:
+        return None
+    if item is None or "error" in item:
+        return None
+    schedule_rate = item.get("rate")
+    if schedule_rate is None or row.rate is None:
+        return None
+    if _close(row.rate, schedule_rate):
+        return None
+    diff = row.rate - schedule_rate
+    pct = 100.0 * diff / schedule_rate if schedule_rate else None
+    return _row_finding(
+        row,
+        "rate-variance",
+        "finding",
+        f"BOQ rate Rs {row.rate:,.2f} differs from the DSR 2023 rate Rs {schedule_rate:,.2f} for {row.code}.",
+        {
+            "code": row.code,
+            "boq_rate": row.rate,
+            "schedule_rate": schedule_rate,
+            "difference": round(diff, 2),
+            "percent_variance": round(pct, 2) if pct is not None else None,
+        },
+    )
+
+
+def _check_arithmetic(row: BoqRow) -> Finding | None:
+    if row.qty is None or row.rate is None or row.amount is None:
+        return None
+    if _close(row.amount, row.qty * row.rate):
+        return None
+    return _row_finding(
+        row,
+        "arithmetic",
+        "finding",
+        f"Amount Rs {row.amount:,.2f} does not equal quantity {row.qty} x rate {row.rate} for {row.code}.",
+        {
+            "code": row.code,
+            "qty": row.qty,
+            "rate": row.rate,
+            "amount": row.amount,
+            "computed_amount": round(row.qty * row.rate, 2),
+        },
+    )
+
+
+def check_rows(rows: list[BoqRow], edition: Edition) -> list[Finding]:
+    """Run every per-row check against the priced and continuation rows."""
+    findings: list[Finding] = []
+    for row in rows:
+        if row.kind not in (RowKind.PRICED, RowKind.CONTINUATION):
+            continue
+
+        finding = _check_unresolvable(row)
+        if finding:
+            findings.append(finding)
+            continue
+
+        item = tools.get_item(row.code) if row.code else None
+
+        finding = _check_unknown(row, item)
+        if finding:
+            findings.append(finding)
+            continue
+
+        finding = _check_heading_priced(row, item)
+        if finding:
+            findings.append(finding)
+            continue
+
+        finding = _check_quarantined(row)
+        if finding:
+            findings.append(finding)
+            continue
+
+        finding = _check_description_mismatch(row, item)
+        if finding:
+            findings.append(finding)
+
+        finding = _check_unit_mismatch(row, item)
+        if finding:
+            findings.append(finding)
+
+        finding = _check_rate_variance(row, item, edition)
+        if finding:
+            findings.append(finding)
+
+        finding = _check_arithmetic(row)
+        if finding:
+            findings.append(finding)
+
+    return findings
+
+
+def _priced_rows_for_code(rows: list[BoqRow], code: str) -> list[int]:
+    """Excel row numbers of priced/continuation rows carrying a resolvable code."""
+    return [
+        row.excel_row
+        for row in rows
+        if row.kind in (RowKind.PRICED, RowKind.CONTINUATION)
+        and row.code == code
+    ]
+
+
+def _duplicate_code_findings(rows: list[BoqRow]) -> list[Finding]:
+    """Report resolvable codes that appear on more than one priced row."""
+    seen: dict[str, int] = {}
+    for row in rows:
+        if row.kind not in (RowKind.PRICED, RowKind.CONTINUATION):
+            continue
+        resolvable, _ = _resolvable_code(row.code)
+        if not resolvable or not row.code:
+            continue
+        seen[row.code] = seen.get(row.code, 0) + 1
+
+    findings: list[Finding] = []
+    for code, count in seen.items():
+        if count <= 1:
+            continue
+        excel_rows = _priced_rows_for_code(rows, code)
+        findings.append(
+            Finding(
+                excel_row=None,
+                code=code,
+                check="duplicate-code",
+                severity="finding",
+                message=f"Code {code} appears on {count} priced rows.",
+                detail={"code": code, "appearances": count, "rows": excel_rows},
+            )
+        )
+    return findings
+
+
+def _total_mismatch_finding(rows: list[BoqRow], stated_total: float) -> Finding | None:
+    """Compare the stated total against the sum of row amounts."""
+    total = sum(row.amount or 0.0 for row in rows)
+    if _close(stated_total, total):
+        return None
+    return Finding(
+        excel_row=None,
+        code=None,
+        check="total-mismatch",
+        severity="finding",
+        message=f"Stated total Rs {stated_total:,.2f} does not equal the sum of row amounts Rs {total:,.2f}.",
+        detail={"stated_total": stated_total, "computed_total": round(total, 2)},
+    )
+
+
+def check_sheet(rows: list[BoqRow], stated_total: float | None = None) -> list[Finding]:
+    """Run sheet-level checks for duplicate codes and total mismatch."""
+    findings = _duplicate_code_findings(rows)
+    if stated_total is not None:
+        finding = _total_mismatch_finding(rows, stated_total)
+        if finding:
+            findings.append(finding)
+    return findings

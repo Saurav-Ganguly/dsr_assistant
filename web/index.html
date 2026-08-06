@@ -17,6 +17,14 @@
   --sans:"Segoe UI",-apple-system,BlinkMacSystemFont,Roboto,sans-serif;
   --shadow:0 1px 2px rgba(20,25,31,.06),0 8px 24px rgba(20,25,31,.05);
 }
+.tabs{display:flex;gap:4px}
+.tab{
+  border:1px solid transparent;border-radius:6px;padding:5px 10px;
+  font-family:var(--mono);font-size:11px;letter-spacing:.08em;
+  text-transform:uppercase;color:var(--ink-3);background:transparent;cursor:pointer;
+}
+.tab:hover{color:var(--ink-2)}
+.tab.active{border-color:var(--rule-2);background:var(--sunk);color:var(--ink)}
 @media (prefers-color-scheme:dark){
   :root{
     --paper:#101317; --panel:#171B20; --sunk:#1E232A;
@@ -100,10 +108,25 @@ header{
 /* ---------- layout ---------- */
 main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);min-height:0;min-width:0}
 .pane{
-  display:grid;grid-template-rows:auto minmax(0,1fr) auto;
+  display:grid;grid-template-rows:auto minmax(0,1fr);
   min-width:0;min-height:0;
 }
 .pane + .pane{border-left:1px solid var(--rule);grid-template-rows:auto minmax(0,1fr)}
+.tabbody{
+  position:relative;min-width:0;min-height:0;overflow:hidden;
+}
+.tabbody > div{
+  position:absolute;inset:0;display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;
+}
+#chatview{
+  display:grid;grid-template-rows:minmax(0,1fr) auto;
+}
+#boqview{
+  display:flex;flex-direction:column;
+}
+/* An id selector outranks the browser's own [hidden]{display:none}, so the
+   inactive tab must be hidden at the same weight or it shows through. */
+#chatview[hidden],#boqview[hidden]{display:none}
 
 /* Below this the two panes cannot both be useful, so the source becomes an
    overlay the chat can summon, and the conversation keeps the full window. */
@@ -343,14 +366,24 @@ main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);min-height:0
 
 <main>
   <section class="pane">
-    <div class="panehead"><h2>Conversation</h2></div>
-    <div id="log"></div>
-    <div class="composer">
-      <div class="cbox">
-        <textarea id="input" rows="1" placeholder="Ask about any DSR item, rate, or rate analysis..."></textarea>
-        <button id="send">Ask</button>
+    <div class="panehead">
+      <div class="tabs">
+        <button class="tab active" data-tab="chat" id="tab-chat">Conversation</button>
+        <button class="tab" data-tab="boq" id="tab-boq">BOQ check</button>
       </div>
-      <div class="hint">Enter to send &middot; Shift+Enter for a new line &middot; click any item code to open its page in the schedule</div>
+    </div>
+    <div class="tabbody">
+      <div id="chatview">
+        <div id="log"></div>
+        <div class="composer">
+          <div class="cbox">
+            <textarea id="input" rows="1" placeholder="Ask about any DSR item, rate, or rate analysis..."></textarea>
+            <button id="send">Ask</button>
+          </div>
+          <div class="hint">Enter to send &middot; Shift+Enter for a new line &middot; click any item code to open its page in the schedule</div>
+        </div>
+      </div>
+      <div id="boqview" hidden><div id="boqpane"></div></div>
     </div>
   </section>
 
@@ -805,9 +838,25 @@ fetch("/api/health").then(r => r.json()).then(d => {
     `<span>${esc(d.model)}</span>`;
 }).catch(() => {});
 
+window.showTab = function(name){
+  var chat = $("#chatview"), boq = $("#boqview");
+  chat.hidden = name !== "chat";
+  boq.hidden = name !== "boq";
+  $("#tab-chat").classList.toggle("active", name === "chat");
+  $("#tab-boq").classList.toggle("active", name === "boq");
+};
+
+document.querySelectorAll(".tab").forEach(t => {
+  t.onclick = () => window.showTab(t.dataset.tab);
+});
+
 resetSource();
 welcome();
 input.focus();
+</script>
+<script src="/static/boq.js"></script>
+<script>
+window.initBoq();
 </script>
 </body>
 </html>

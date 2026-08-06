@@ -15,9 +15,10 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import agent, config, retrieval, store, tools
+from . import agent, boq_api, config, retrieval, store, tools
 
 app = FastAPI(title="DSR Assistant")
+app.include_router(boq_api.router)
 
 WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
 
@@ -174,4 +175,17 @@ def index():
     )
 
 
-app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
+class RevalidatedStatics(StaticFiles):
+    """Static files that must be revalidated, for the reason given on index() above.
+
+    Without this an edited boq.js keeps being served from the browser cache and the
+    interface silently runs the previous build.
+    """
+
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
+app.mount("/static", RevalidatedStatics(directory=WEB_DIR), name="static")

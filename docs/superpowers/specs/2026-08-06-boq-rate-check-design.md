@@ -166,8 +166,22 @@ or `Say Rs`. Each row is one of:
 
 Regex the title rows and column headers for `DSR\s*20\d\d` and
 `(\d+(\.\d+)?)\s*%\s*cost index`. The culvert file yields "DSR 2016, 18% index, less
-9.5%" from its own column header text. An undetected edition means rate checks stay
-off. The user can override the detected edition.
+9.5%" from its own column header text.
+
+**Most files say nothing.** The QuickBOQ workbook contains no mention of "DSR" or any
+year anywhere, yet all 14 of its rows match DSR 2023 rates to the paisa. Refusing to
+check rates on a file like that would fail the commonest real case, so text detection
+alone is not enough.
+
+When no edition is stated, sample the rows whose codes resolve and compare them
+against DSR 2023. Report the evidence and let the user decide:
+
+> No edition stated in the file. 14 of 14 sampled rates match DSR 2023 exactly.
+> Check rates as DSR 2023?
+
+This is evidence offered for confirmation, never an assumption applied silently. If
+few rows match, say so and leave rate checks off. The user can always set the edition
+by hand.
 
 ## The checks
 
