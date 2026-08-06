@@ -18,6 +18,13 @@ _DESCRIPTION_SCORE_THRESHOLD = 0.35
 _RELATIVE_TOLERANCE = 0.005
 _ABSOLUTE_FLOOR = 0.01
 
+# Comparing a quoted rate against the book tolerates 0.5%, because the published
+# figure is itself rounded. Multiplication is exact, so the only slack it needs is
+# for the estimator rounding the product: observed gaps on real estimates run to a
+# couple of rupees, while 0.5% would absorb Rs 3,634 on a Rs 7 lakh row.
+_ARITHMETIC_TOLERANCE = 0.0005
+_ARITHMETIC_FLOOR = 10.0
+
 
 @dataclass
 class Finding:
@@ -51,14 +58,19 @@ def _normalise_unit(unit: str | None) -> str | None:
     return text
 
 
-def _close(a: float | None, b: float | None) -> bool:
+def _close(
+    a: float | None,
+    b: float | None,
+    relative: float = _RELATIVE_TOLERANCE,
+    floor: float = _ABSOLUTE_FLOOR,
+) -> bool:
     """Compare two numbers with a relative tolerance plus an absolute floor."""
     if a is None or b is None:
         return False
     diff = abs(a - b)
-    if diff < _ABSOLUTE_FLOOR:
+    if diff < floor:
         return True
-    return diff <= _RELATIVE_TOLERANCE * max(abs(a), abs(b), 1.0)
+    return diff <= relative * max(abs(a), abs(b), 1.0)
 
 
 def _significant_words(text: str | None) -> set[str]:
@@ -231,7 +243,7 @@ def _check_rate_variance(row: BoqRow, item: dict | None, edition: Edition) -> Fi
 def _check_arithmetic(row: BoqRow) -> Finding | None:
     if row.qty is None or row.rate is None or row.amount is None:
         return None
-    if _close(row.amount, row.qty * row.rate):
+    if _close(row.amount, row.qty * row.rate, _ARITHMETIC_TOLERANCE, _ARITHMETIC_FLOOR):
         return None
     return _row_finding(
         row,
@@ -254,6 +266,14 @@ def check_rows(rows: list[BoqRow], edition: Edition) -> list[Finding]:
     for row in rows:
         if row.kind not in (RowKind.PRICED, RowKind.CONTINUATION):
             continue
+
+        # Arithmetic needs nothing from the schedule, so it runs before the checks
+        # that stop a row. A/R rows are priced by the estimator's own analysis and
+        # have no schedule to check against, which makes their multiplication the
+        # only handle there is on them.
+        finding = _check_arithmetic(row)
+        if finding:
+            findings.append(finding)
 
         finding = _check_unresolvable(row)
         if finding:
@@ -286,10 +306,6 @@ def check_rows(rows: list[BoqRow], edition: Edition) -> list[Finding]:
             findings.append(finding)
 
         finding = _check_rate_variance(row, item, edition)
-        if finding:
-            findings.append(finding)
-
-        finding = _check_arithmetic(row)
         if finding:
             findings.append(finding)
 
