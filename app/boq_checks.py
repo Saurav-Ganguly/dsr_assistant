@@ -80,14 +80,18 @@ def _description_score(boq: str | None, schedule: str | None) -> float:
     return len(shared) / shorter
 
 
-def _resolvable_code(code: str | None) -> tuple[bool, bool]:
-    """Return (resolvable, composite_or_non_dsr)."""
+def is_resolvable_code(code: str | None) -> bool:
+    """True for codes that can be looked up directly in the DSR schedule.
+
+    A/R and M/R rows are priced by their own rate analysis and are routinely
+    numbered (A/R-1, A/R-2), so the marker has to be matched anywhere in the code
+    rather than as the whole of it. Matching only the bare form reports every
+    numbered analysis row as a code missing from the schedule.
+    """
     if not code:
-        return False, True
-    stripped = code.strip()
-    if stripped in ("A/R", "M/R") or "+" in stripped:
-        return False, True
-    return True, False
+        return False
+    upper = code.upper()
+    return "A/R" not in upper and "M/R" not in upper and "+" not in upper
 
 
 def _row_finding(row: BoqRow, check: str, severity: str, message: str, detail: dict) -> Finding:
@@ -102,8 +106,7 @@ def _row_finding(row: BoqRow, check: str, severity: str, message: str, detail: d
 
 
 def _check_unresolvable(row: BoqRow) -> Finding | None:
-    resolvable, _ = _resolvable_code(row.code)
-    if not resolvable:
+    if not is_resolvable_code(row.code):
         return _row_finding(
             row,
             "unresolvable-code",
@@ -309,8 +312,7 @@ def _duplicate_code_findings(rows: list[BoqRow]) -> list[Finding]:
     for row in rows:
         if row.kind not in (RowKind.PRICED, RowKind.CONTINUATION):
             continue
-        resolvable, _ = _resolvable_code(row.code)
-        if not resolvable or not row.code:
+        if not is_resolvable_code(row.code) or not row.code:
             continue
         seen[row.code] = seen.get(row.code, 0) + 1
 

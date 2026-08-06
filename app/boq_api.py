@@ -8,7 +8,7 @@ from pathlib import Path
 from fastapi import APIRouter, File, HTTPException, UploadFile
 from pydantic import BaseModel
 
-from app.boq_checks import Finding, check_rows, check_sheet
+from app.boq_checks import Finding, check_rows, check_sheet, is_resolvable_code
 from app.boq_parse import (
     BoqRow,
     Edition,
@@ -75,16 +75,6 @@ def _edition_dict(edition: Edition) -> dict:
         "index_pct": edition.index_pct,
         "rebate_pct": edition.rebate_pct,
     }
-
-
-def _is_resolvable_code(code: str | None) -> bool:
-    """True for codes that can be looked up directly in the DSR schedule."""
-    if not code:
-        return False
-    upper = code.upper()
-    if "A/R" in upper or "M/R" in upper or "+" in upper:
-        return False
-    return True
 
 
 _PRICED_KINDS = (RowKind.PRICED, RowKind.CONTINUATION)
@@ -254,7 +244,7 @@ async def check(req: CheckRequest):
     # Headings and notes are not rows anyone quoted a rate for, so counting them
     # as "unchecked" would report work the app never had to do.
     priced = _priced_rows(rows)
-    checked = sum(1 for row in priced if _is_resolvable_code(row.code))
+    checked = sum(1 for row in priced if is_resolvable_code(row.code))
     unchecked = len(priced) - checked
     all_findings = [
         f for row in rows for f in row_findings.get(row.excel_row, [])
