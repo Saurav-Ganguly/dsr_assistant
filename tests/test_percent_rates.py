@@ -23,17 +23,17 @@ def _row(code, rate, excel_row=10, qty=None, unit=None, description=None, kind=R
 
 class TestRateKindIsSurface:
     def test_percent_item_reports_percent_kind(self, has_db):
-        item = tools.get_item("2.24.1")
+        item = tools.get_item("2.24.1", trade="civil")
         assert item["rate_kind"] == "percent"
 
     def test_rupee_item_reports_rupees_kind(self, has_db):
-        item = tools.get_item("1.1.2")
+        item = tools.get_item("1.1.2", trade="civil")
         assert item["rate_kind"] == "rupees"
 
 
 class TestPercentRateCheck:
     def test_fires_for_row_quoting_a_rate(self, has_db):
-        item = tools.get_item("2.24.1")
+        item = tools.get_item("2.24.1", trade="civil")
         finding = _check_percent_rate(_row("2.24.1", 20.0), item)
         assert finding is not None
         assert finding.check == "percent-rate"
@@ -45,19 +45,19 @@ class TestPercentRateCheck:
         assert finding.detail["rate_kind"] == "percent"
 
     def test_quiet_when_no_rate_is_quoted(self, has_db):
-        item = tools.get_item("2.24.1")
+        item = tools.get_item("2.24.1", trade="civil")
         assert _check_percent_rate(_row("2.24.1", None), item) is None
 
 
 class TestRateVarianceNoLongerFalselyClears:
     def test_rate_variance_none_for_percent_item(self, has_db):
-        item = tools.get_item("2.24.1")
+        item = tools.get_item("2.24.1", trade="civil")
         row = _row("2.24.1", 999.0)
         edition = Edition(year=2023, index_pct=None, rebate_pct=None)
         assert _check_rate_variance(row, item, edition) is None
 
     def test_rate_variance_still_works_for_rupee_item(self, has_db):
-        item = tools.get_item("1.1.2")
+        item = tools.get_item("1.1.2", trade="civil")
         row = _row("1.1.2", 1.0)
         edition = Edition(year=2023, index_pct=None, rebate_pct=None)
         finding = _check_rate_variance(row, item, edition)

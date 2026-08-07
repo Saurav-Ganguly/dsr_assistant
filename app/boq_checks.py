@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 import re
 import string
 
-from . import tools, retrieval
+from . import tools, trades, retrieval
 from .boq_parse import BoqRow, Edition, RowKind, is_resolvable_code
 
 
@@ -363,7 +363,7 @@ def check_rows(
         if not looks_like_dsr:
             continue
 
-        item = tools.get_item(row.code) if row.code else None
+        item = tools.get_item(row.code, trade=trades.DEFAULT) if row.code else None
 
         finding = _check_unknown(row, item, edition)
         if finding:

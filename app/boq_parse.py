@@ -12,6 +12,8 @@ from openpyxl.cell.cell import Cell
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 
+from . import trades
+
 
 class RowKind(Enum):
     HEADING = "HEADING"
@@ -230,7 +232,7 @@ def assess_dsr(rows: list[BoqRow]) -> DsrAssessment:
     from . import tools
 
     schedule_hits = sum(
-        1 for r in well_formed if "error" not in tools.get_item(r.code or "")
+        1 for r in well_formed if "error" not in tools.get_item(r.code or "", trade=trades.DEFAULT)
     )
 
     well_formed_fraction = well_formed_count / priced if priced else 0.0

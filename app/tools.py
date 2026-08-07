@@ -9,7 +9,7 @@ a rupee figure may come from.
 import json
 import re
 
-from . import config, retrieval, store, units
+from . import config, retrieval, store, trades, units
 
 CHAPTER_CACHE = None
 
@@ -40,12 +40,35 @@ def _unit_basis(text):
     return (multiplier or 1.0), UNIT_NOUNS.get(noun, noun)
 
 
-def _cite(code):
+def _resolve(code, trade=None):
+    """Which trades price this code, in registry order."""
+    conn = store.db()
+    try:
+        if trade is not None:
+            t = trades.get(trade)
+            found = conn.execute(
+                f"SELECT 1 FROM {t.items} WHERE code = ?", (code,)
+            ).fetchone()
+            return [trade] if found else []
+        keys = []
+        for key in trades.TRADES:
+            t = trades.get(key)
+            if conn.execute(
+                f"SELECT 1 FROM {t.items} WHERE code = ?", (code,)
+            ).fetchone():
+                keys.append(key)
+        return keys
+    finally:
+        conn.close()
+
+
+def _cite(code, trade=trades.DEFAULT):
     """Attach the source page so any quoted rate can be opened in the PDF."""
-    page = store.page_for(code)
+    page = store.page_for(code, trade=trade)
     if not page:
         return None
-    return {"volume": page["volume"], "page": page["page"]}
+    t = trades.get(trade)
+    return {"trade": trade, "edition": t.edition, "volume": page["volume"], "page": page["page"]}
 
 
 def search_dsr(query, limit=8, include_carriage=False):
@@ -68,56 +91,119 @@ def search_dsr(query, limit=8, include_carriage=False):
     }
 
 
-def get_item(code):
-    """Everything the schedule holds for one code, including its children."""
-    code = code.strip()
+def _get_one_item(code, trade):
+    """Schedule entry for one code in one trade."""
+    t = trades.get(trade)
     conn = store.db()
+    columns = (
+        "i.code, i.description, i.full_description, i.unit, i.rate, "
+        "i.parent_code, i.parent_description, s.name AS chapter, s.number AS chapter_no"
+    )
+    if trade == "civil":
+        columns += ", i.rate_kind"
     row = conn.execute(
-        """SELECT i.code, i.description, i.full_description, i.unit, i.rate,
-                  i.rate_kind, i.parent_code, i.parent_description,
-                  s.name AS chapter, s.number AS chapter_no
-           FROM dsr_items i LEFT JOIN sub_heads s ON s.id = i.sub_head_id
-           WHERE i.code = ?""",
+        f"""SELECT {columns}
+            FROM {t.items} i
+            LEFT JOIN {t.sub_heads} s ON s.id = i.sub_head_id
+            WHERE i.code = ?""",
         (code,),
     ).fetchone()
     if not row:
         conn.close()
-        return {"error": f"No DSR item with code {code}."}
+        return None
 
     children = conn.execute(
-        """SELECT code, description, unit, rate FROM dsr_items
-           WHERE parent_code = ? ORDER BY LENGTH(code), code LIMIT 40""",
+        f"""SELECT code, description, unit, rate FROM {t.items}
+            WHERE parent_code = ? ORDER BY LENGTH(code), code LIMIT 40""",
         (code,),
     ).fetchall()
     has_recipe = conn.execute(
-        "SELECT 1 FROM dar_recipes WHERE dsr_code = ?", (code,)
+        f"SELECT 1 FROM {t.recipes} WHERE dsr_code = ?", (code,)
     ).fetchone() is not None
     conn.close()
 
     quarantine = retrieval.quarantined()
+    priced = (row["rate"] or 0) > 0
     out = {
         "code": row["code"],
         "description": row["full_description"] or row["description"],
         "unit": row["unit"],
         "rate": row["rate"],
-        "rate_kind": row["rate_kind"],
+        "priced": priced,
         "chapter": f"{row['chapter_no']} {row['chapter']}" if row["chapter"] else None,
         "parent_code": row["parent_code"],
-        "is_header_row": (row["rate"] or 0) == 0,
+        "is_header_row": not priced,
         "has_rate_analysis": has_recipe,
-        "source": _cite(code),
+        "source": _cite(code, trade=trade),
         "children": [
             {"code": c["code"], "description": c["description"],
              "unit": c["unit"], "rate": c["rate"]}
             for c in children
         ],
+        "trade": trade,
+        "trade_label": t.label,
+        "edition": t.edition,
     }
-    if code in quarantine:
+    if trade == "civil":
+        out["rate_kind"] = row["rate_kind"] or "rupees"
+    if trade == "civil" and code in quarantine:
         out["warning"] = (
             "This row's stored rate came from the cement-consumption appendix, not "
             "the rate schedule. Do not quote it."
         )
     return out
+
+
+def get_item(code, trade=None):
+    """Everything the schedule holds for one code, including its children."""
+    code = code.strip()
+
+    if trade is not None and trade not in trades.TRADES:
+        known = ", ".join(trades.TRADES)
+        return {"error": f"Unknown trade '{trade}'. Known trades: {known}."}
+
+    resolved = _resolve(code, trade=trade)
+
+    if trade is not None and not resolved:
+        t = trades.get(trade)
+        return {"error": f"No {t.label} item with code {code}."}
+
+    if not resolved:
+        return {"error": f"No DSR item with code {code}."}
+
+    if len(resolved) == 1:
+        return _get_one_item(code, resolved[0])
+
+    candidates = [_get_one_item(code, k) for k in resolved]
+    priced = [c for c in candidates if c["priced"]]
+    labels = [c["trade_label"] for c in candidates]
+
+    if len(priced) > 1:
+        error = (
+            f"Code {code} is priced in more than one CPWD schedule. "
+            "Ask which schedule is meant before quoting a rate."
+        )
+    elif len(priced) == 1:
+        p = priced[0]
+        unpriced = [c["trade_label"] for c in candidates if not c["priced"]]
+        others = f"; {', '.join(unpriced)} use it as a heading" if unpriced else ""
+        error = (
+            f"Only the {p['trade_label']} schedule prices {code}, "
+            f"at Rs {p['rate']:,.2f} per {p['unit']}{others}. "
+            "Which schedule did you mean?"
+        )
+    else:
+        error = (
+            f"Code {code} appears in {', '.join(labels)} but is an unpriced heading "
+            "in every schedule that lists it. Which schedule did you mean?"
+        )
+
+    return {
+        "code": code,
+        "ambiguous": True,
+        "error": error,
+        "candidates": candidates,
+    }
 
 
 def get_rate_analysis(code):
@@ -307,19 +393,47 @@ def browse_chapter(chapter_number, limit=60):
     }
 
 
-def check_rate(code, quoted_rate, quoted_unit=None):
+def check_rate(code, quoted_rate, quoted_unit=None, trade=None):
     """Compare a rate taken from a BOQ against the schedule rate for that code.
 
     Also compares the unit: a per-cum item measured in sqm is a finding in its own
     right, and one that a rate comparison alone would miss.
     """
+    code = code.strip()
+
+    if trade is not None and trade not in trades.TRADES:
+        known = ", ".join(trades.TRADES)
+        return {"error": f"Unknown trade '{trade}'. Known trades: {known}."}
+
+    resolved = _resolve(code, trade=trade)
+
+    if trade is not None and not resolved:
+        t = trades.get(trade)
+        return {"error": f"No {t.label} item with code {code}."}
+
+    if not resolved:
+        return {"error": f"No DSR item with code {code}."}
+
+    if len(resolved) > 1:
+        candidates = [_get_one_item(code, k) for k in resolved]
+        return {
+            "code": code,
+            "ambiguous": True,
+            "error": (
+                f"Code {code} is priced in more than one CPWD schedule. "
+                "Ask which schedule is meant before quoting a rate."
+            ),
+            "candidates": candidates,
+        }
+
+    t = trades.get(resolved[0])
     conn = store.db()
     row = conn.execute(
-        "SELECT rate, unit, full_description FROM dsr_items WHERE code = ?", (code.strip(),)
+        f"SELECT rate, unit, full_description FROM {t.items} WHERE code = ?", (code,)
     ).fetchone()
     conn.close()
     if not row:
-        return {"error": f"No DSR item with code {code}."}
+        return {"error": f"No {t.label} item with code {code}."}
 
     schedule = float(row["rate"] or 0.0)
     quoted = float(quoted_rate)
@@ -335,12 +449,15 @@ def check_rate(code, quoted_rate, quoted_unit=None):
         "difference": diff,
         "percent_variance": pct,
         "matches": abs(diff) < 0.01,
-        "source": _cite(code),
+        "source": _cite(code, trade=t.key),
+        "trade": t.key,
+        "trade_label": t.label,
+        "edition": t.edition,
     }
     if quoted_unit:
         out["quoted_unit"] = quoted_unit
         out["unit_matches"] = quoted_unit.strip().lower() == (row["unit"] or "").strip().lower()
-    if code in retrieval.quarantined():
+    if t.key == "civil" and code in retrieval.quarantined():
         out["warning"] = (
             "The stored rate for this code came from the cement-consumption appendix, "
             "not the rate schedule. Do not treat this comparison as authoritative."
