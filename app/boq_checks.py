@@ -25,6 +25,14 @@ _ABSOLUTE_FLOOR = 0.01
 _ARITHMETIC_TOLERANCE = 0.0005
 _ARITHMETIC_FLOOR = 10.0
 
+_NOMINAL_TO_GRADE = {
+    (1, 4, 8): "M7.5",
+    (1, 3, 6): "M10",
+    (1, 2, 4): "M15",
+    (1, 1.5, 3): "M20",
+    (1, 1, 2): "M25",
+}
+
 
 @dataclass
 class Finding:
@@ -177,8 +185,8 @@ def _check_description_mismatch(row: BoqRow, item: dict | None) -> Finding | Non
         return _row_finding(
             row,
             "description-mismatch",
-            "finding",
-            f"BOQ description does not match the schedule description for {row.code}.",
+            "info",
+            f"BOQ and schedule descriptions for {row.code} differ; review to confirm intent.",
             {
                 "code": row.code,
                 "description_score": round(score, 4),
@@ -240,6 +248,53 @@ def _check_rate_variance(row: BoqRow, item: dict | None, edition: Edition) -> Fi
     )
 
 
+def _extract_nominal_mix(description: str | None) -> tuple[float, ...] | None:
+    """Return the parts of a ratio like '1:4:8' or '1:1.5:3', or None."""
+    if not description:
+        return None
+    match = re.search(r"\b(\d+(?:\.\d+)?):(\d+(?:\.\d+)?):(\d+(?:\.\d+)?)\b", description)
+    if match:
+        return tuple(float(g) for g in match.groups())
+    return None
+
+
+def _extract_design_grade(description: str | None) -> str | None:
+    """Return the grade from 'M-15', 'M15' or 'M 15', or None."""
+    if not description:
+        return None
+    match = re.search(r"\bM\s*-?\s*(\d+(?:\.\d+)?)\b", description, re.IGNORECASE)
+    if match:
+        return f"M{match.group(1)}"
+    return None
+
+
+def _check_mix_grade_contradiction(row: BoqRow) -> Finding | None:
+    """Flag a nominal mix ratio that contradicts the stated design grade."""
+    if not row.description:
+        return None
+    mix = _extract_nominal_mix(row.description)
+    grade = _extract_design_grade(row.description)
+    if mix is None or grade is None:
+        return None
+    expected = _NOMINAL_TO_GRADE.get(mix)
+    if expected is None:
+        return None
+    if grade == expected:
+        return None
+    return _row_finding(
+        row,
+        "mix-grade-mismatch",
+        "info",
+        f"Nominal mix {':'.join(str(p) for p in mix)} is conventionally {expected}, but the row states {grade}.",
+        {
+            "code": row.code,
+            "nominal_mix": ":".join(str(p) for p in mix),
+            "stated_grade": grade,
+            "expected_grade": expected,
+        },
+    )
+
+
 def _check_arithmetic(row: BoqRow) -> Finding | None:
     if row.qty is None or row.rate is None or row.amount is None:
         return None
@@ -272,6 +327,10 @@ def check_rows(rows: list[BoqRow], edition: Edition) -> list[Finding]:
         # have no schedule to check against, which makes their multiplication the
         # only handle there is on them.
         finding = _check_arithmetic(row)
+        if finding:
+            findings.append(finding)
+
+        finding = _check_mix_grade_contradiction(row)
         if finding:
             findings.append(finding)
 
