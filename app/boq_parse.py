@@ -80,6 +80,23 @@ _INDEX_PCT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*%\s*cost\s*index", re.IGNORECASE)
 _REBATE_PCT_RE = re.compile(r"less\s*(\d+(?:\.\d+)?)\s*%", re.IGNORECASE)
 _DSR_YEAR_ANYWHERE_RE = re.compile(r"\b(20\d\d)\b")
 
+_DSR_CODE_SHAPE_RE = re.compile(r"^\d+[A-Za-z]?(\.\d+[A-Za-z]?)+$")
+
+_DSR_HITS_NEEDED = 1
+
+_DSR_MIN_WELL_FORMED = 3
+_DSR_MIN_WELL_FORMED_FRACTION = 0.30
+_DSR_MIN_SCHEDULE_HIT_FRACTION = 0.50
+
+
+@dataclass
+class DsrAssessment:
+    looks_like_dsr: bool
+    well_formed: int
+    priced: int
+    schedule_hits: int | None
+    reason: str
+
 
 def open_workbook(path: str | Path) -> Workbook:
     """Open an .xlsx workbook with cached formulas replaced by their values."""
@@ -172,6 +189,74 @@ def _sheet_has_ref_error(ws: Worksheet) -> bool:
             if isinstance(cell.value, str) and ("#REF!" in cell.value or "#VALUE!" in cell.value):
                 return True
     return False
+
+
+def is_resolvable_code(code: str | None) -> bool:
+    """True for codes that can be looked up directly in the DSR schedule.
+
+    A/R and M/R rows are priced by their own rate analysis and are routinely
+    numbered (A/R-1, A/R-2), so the marker has to be matched anywhere in the code
+    rather than as the whole of it. Matching only the bare form reports every
+    numbered analysis row as a code missing from the schedule.
+    """
+    if not code:
+        return False
+    upper = code.upper()
+    return "A/R" not in upper and "M/R" not in upper and "+" not in upper
+
+
+def is_well_formed_dsr_code(code: str | None) -> bool:
+    """True if the code matches the N.N or N.N.N DSR shape with optional segment letters."""
+    return bool(code and _DSR_CODE_SHAPE_RE.match(code))
+
+
+def assess_dsr(rows: list[BoqRow]) -> DsrAssessment:
+    """Decide whether these priced rows are drawn from the DSR schedule.
+
+    Only resolvable codes (not A/R, M/R or composite) are counted, because the
+    question is whether the codes that could be schedule items actually are.
+    The gate uses three cheap measurements: enough well-formed codes, a large
+    enough fraction of priced rows that are well-formed, and a large enough
+    fraction of those well-formed codes that exist in the schedule.
+    """
+    priced_rows = [r for r in rows if r.kind in (RowKind.PRICED, RowKind.CONTINUATION)]
+    priced = len(priced_rows)
+    resolvable = [r for r in priced_rows if is_resolvable_code(r.code)]
+    well_formed = [r for r in resolvable if is_well_formed_dsr_code(r.code)]
+    well_formed_count = len(well_formed)
+
+    # Avoid importing heavy modules at module load; keep the lookup local.
+    from . import tools
+
+    schedule_hits = sum(
+        1 for r in well_formed if "error" not in tools.get_item(r.code or "")
+    )
+
+    well_formed_fraction = well_formed_count / priced if priced else 0.0
+    schedule_hit_fraction = schedule_hits / well_formed_count if well_formed_count else 0.0
+
+    looks_like_dsr = (
+        well_formed_count >= _DSR_MIN_WELL_FORMED
+        and well_formed_fraction >= _DSR_MIN_WELL_FORMED_FRACTION
+        and schedule_hit_fraction >= _DSR_MIN_SCHEDULE_HIT_FRACTION
+    )
+
+    if well_formed_count == 0:
+        reason = f"0 of {priced} codes match DSR format, 0 found in DSR 2023"
+    else:
+        reason = (
+            f"{well_formed_count} of {priced} codes match DSR format "
+            f"({well_formed_fraction:.0%}), {schedule_hits} found in DSR 2023 "
+            f"({schedule_hit_fraction:.0%})"
+        )
+
+    return DsrAssessment(
+        looks_like_dsr=looks_like_dsr,
+        well_formed=well_formed_count,
+        priced=priced,
+        schedule_hits=schedule_hits,
+        reason=reason,
+    )
 
 
 def _match_header_row(ws: Worksheet) -> HeaderInfo | None:

@@ -11,9 +11,11 @@ from pydantic import BaseModel
 from app.boq_checks import Finding, check_rows, check_sheet, is_resolvable_code
 from app.boq_parse import (
     BoqRow,
+    DsrAssessment,
     Edition,
     HeaderInfo,
     RowKind,
+    assess_dsr,
     detect_edition,
     extract_rows,
     find_header,
@@ -32,6 +34,7 @@ class CheckRequest(BaseModel):
     token: str
     sheet: str | None = None
     edition_year: int | None = None
+    treat_as_dsr: bool | None = None
 
 
 _XLSX_SUFFIX = ".xlsx"
@@ -76,6 +79,16 @@ def _edition_dict(edition: Edition) -> dict:
         "index_pct": edition.index_pct,
         "rebate_pct": edition.rebate_pct,
         "year_evidence": edition.year_evidence,
+    }
+
+
+def _assessment_dict(assessment: DsrAssessment) -> dict:
+    return {
+        "looks_like_dsr": assessment.looks_like_dsr,
+        "well_formed": assessment.well_formed,
+        "priced": assessment.priced,
+        "schedule_hits": assessment.schedule_hits,
+        "reason": assessment.reason,
     }
 
 
@@ -155,6 +168,7 @@ async def inspect(file: UploadFile = File(...)):
     rows_total = 0
     name_of_work: str | None = None
     sheets: list[dict] = []
+    assessment: DsrAssessment | None = None
 
     if candidates:
         for candidate in candidates:
@@ -177,6 +191,7 @@ async def inspect(file: UploadFile = File(...)):
                 if header:
                     rows_total = len(extract_rows(ws, header))
                     name_of_work = _name_of_work(ws, header.row)
+                    assessment = assess_dsr(extract_rows(ws, header))
     else:
         # No sheet scored: return every sheet name so the UI can still show the dropdown.
         for name in wb.sheetnames:
@@ -199,6 +214,7 @@ async def inspect(file: UploadFile = File(...)):
         "proposed": proposed,
         "header": {"row": header_info.row, "columns": header_info.columns} if header_info else None,
         "edition": _edition_dict(edition),
+        "assessment": _assessment_dict(assessment) if assessment else None,
         "name_of_work": name_of_work,
         "rows_total": rows_total,
     }
@@ -233,12 +249,18 @@ async def check(req: CheckRequest):
 
     rows: list[BoqRow] = []
     stated_total: float | None = None
+    assessment: DsrAssessment | None = None
     if header:
         rows = extract_rows(ws, header)
         stated_total = find_stated_total(ws, header, rows)
+        assessment = assess_dsr(rows)
+
+    looks_like_dsr = assessment.looks_like_dsr if assessment else False
+    if req.treat_as_dsr is not None:
+        looks_like_dsr = req.treat_as_dsr
 
     row_findings: dict[int, list[Finding]] = {}
-    for finding in check_rows(rows, effective):
+    for finding in check_rows(rows, effective, looks_like_dsr=looks_like_dsr):
         row_findings.setdefault(finding.excel_row, []).append(finding)
 
     sheet_findings = check_sheet(rows, stated_total)
@@ -255,12 +277,13 @@ async def check(req: CheckRequest):
     ] + sheet_findings
     finding_count = sum(1 for f in all_findings if f.severity == "finding")
 
-    rates_checked = effective.year == 2023
-    schedule_checked = effective.year == 2023
+    rates_checked = looks_like_dsr and effective.year == 2023
+    schedule_checked = looks_like_dsr and effective.year == 2023
 
     return {
         "sheet": sheet_name,
         "edition": _edition_dict(effective),
+        "assessment": _assessment_dict(assessment) if assessment else None,
         "rates_checked": rates_checked,
         "schedule_checked": schedule_checked,
         "stated_total": stated_total,

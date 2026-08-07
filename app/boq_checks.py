@@ -5,7 +5,7 @@ import re
 import string
 
 from . import tools, retrieval
-from .boq_parse import BoqRow, Edition, RowKind
+from .boq_parse import BoqRow, Edition, RowKind, is_resolvable_code
 
 
 _FILLERS = {
@@ -98,20 +98,6 @@ def _description_score(boq: str | None, schedule: str | None) -> float:
     shared = boq_words & schedule_words
     shorter = min(len(boq_words), len(schedule_words))
     return len(shared) / shorter
-
-
-def is_resolvable_code(code: str | None) -> bool:
-    """True for codes that can be looked up directly in the DSR schedule.
-
-    A/R and M/R rows are priced by their own rate analysis and are routinely
-    numbered (A/R-1, A/R-2), so the marker has to be matched anywhere in the code
-    rather than as the whole of it. Matching only the bare form reports every
-    numbered analysis row as a code missing from the schedule.
-    """
-    if not code:
-        return False
-    upper = code.upper()
-    return "A/R" not in upper and "M/R" not in upper and "+" not in upper
 
 
 def _row_finding(row: BoqRow, check: str, severity: str, message: str, detail: dict) -> Finding:
@@ -342,8 +328,12 @@ def _check_arithmetic(row: BoqRow) -> Finding | None:
     )
 
 
-def check_rows(rows: list[BoqRow], edition: Edition) -> list[Finding]:
-    """Run every per-row check against the priced and continuation rows."""
+def check_rows(
+    rows: list[BoqRow],
+    edition: Edition,
+    looks_like_dsr: bool = True,
+) -> list[Finding]:
+    """Run per-row checks. Schedule-dependent checks are skipped when not DSR."""
     findings: list[Finding] = []
     for row in rows:
         if row.kind not in (RowKind.PRICED, RowKind.CONTINUATION):
@@ -364,6 +354,9 @@ def check_rows(rows: list[BoqRow], edition: Edition) -> list[Finding]:
         finding = _check_unresolvable(row)
         if finding:
             findings.append(finding)
+            continue
+
+        if not looks_like_dsr:
             continue
 
         item = tools.get_item(row.code) if row.code else None
