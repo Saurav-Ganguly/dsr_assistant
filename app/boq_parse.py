@@ -72,6 +72,8 @@ _STOP_PATTERNS = (
     re.compile(r"^\s*Say\s+Rs", re.IGNORECASE),
 )
 
+_TOTAL_LABEL_RE = re.compile(r"^\s*(TOTAL|SUB[ -]TOTAL|GRAND TOTAL)\b", re.IGNORECASE)
+
 _DSR_YEAR_RE = re.compile(r"DSR\s*(20\d\d)", re.IGNORECASE)
 _INDEX_PCT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*%\s*cost\s*index", re.IGNORECASE)
 _REBATE_PCT_RE = re.compile(r"less\s*(\d+(?:\.\d+)?)\s*%", re.IGNORECASE)
@@ -407,6 +409,29 @@ def extract_rows(ws: Worksheet, header: HeaderInfo) -> list[BoqRow]:
             )
         )
     return rows
+
+
+def find_stated_total(ws: Worksheet, header: HeaderInfo, rows: list[BoqRow]) -> float | None:
+    """Return the first labelled total found just below the last parsed row."""
+    if not rows:
+        return None
+    amount_col = header.columns.get("amount")
+    if amount_col is None:
+        return None
+
+    last_row = rows[-1].excel_row
+    for row_idx in range(last_row, min(last_row + 12, ws.max_row + 1)):
+        values = [ws.cell(row=row_idx, column=c).value for c in range(1, ws.max_column + 1)]
+        labelled = any(
+            isinstance(v, str) and _TOTAL_LABEL_RE.search(v)
+            for v in values
+        )
+        if not labelled:
+            continue
+        amount = _as_number(ws.cell(row=row_idx, column=amount_col).value)
+        if amount is not None:
+            return amount
+    return None
 
 
 def detect_edition(ws: Worksheet, header: HeaderInfo | None = None) -> Edition:

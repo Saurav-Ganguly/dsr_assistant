@@ -351,8 +351,12 @@ def _duplicate_code_findings(rows: list[BoqRow]) -> list[Finding]:
 
 
 def _total_mismatch_finding(rows: list[BoqRow], stated_total: float) -> Finding | None:
-    """Compare the stated total against the sum of row amounts."""
-    total = sum(row.amount or 0.0 for row in rows)
+    """Compare the stated total against the sum of priced/continuation row amounts."""
+    total = sum(
+        row.amount or 0.0
+        for row in rows
+        if row.kind in (RowKind.PRICED, RowKind.CONTINUATION)
+    )
     if _close(stated_total, total):
         return None
     return Finding(

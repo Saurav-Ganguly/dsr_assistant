@@ -17,6 +17,7 @@ from app.boq_parse import (
     detect_edition,
     extract_rows,
     find_header,
+    find_stated_total,
     open_workbook,
     score_sheets,
 )
@@ -230,14 +231,16 @@ async def check(req: CheckRequest):
         effective = detected
 
     rows: list[BoqRow] = []
+    stated_total: float | None = None
     if header:
         rows = extract_rows(ws, header)
+        stated_total = find_stated_total(ws, header, rows)
 
     row_findings: dict[int, list[Finding]] = {}
     for finding in check_rows(rows, effective):
         row_findings.setdefault(finding.excel_row, []).append(finding)
 
-    sheet_findings = check_sheet(rows)
+    sheet_findings = check_sheet(rows, stated_total)
 
     response_rows = [_row_response(row, row_findings.get(row.excel_row, [])) for row in rows]
 
@@ -257,6 +260,7 @@ async def check(req: CheckRequest):
         "sheet": sheet_name,
         "edition": _edition_dict(effective),
         "rates_checked": rates_checked,
+        "stated_total": stated_total,
         "rows": response_rows,
         "sheet_findings": [_finding_dict(f) for f in sheet_findings],
         "summary": {
