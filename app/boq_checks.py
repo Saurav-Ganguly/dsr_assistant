@@ -49,7 +49,7 @@ def _normalise_unit(unit: str | None) -> str | None:
     if unit is None:
         return None
     text = unit.strip().lower().rstrip(".")
-    if text in ("metre", "mtr", "meter"):
+    if text in ("metre", "mtr", "meter", "m"):
         return "metre"
     if text in ("each", "no", "nos", "number"):
         return "each"
@@ -59,10 +59,14 @@ def _normalise_unit(unit: str | None) -> str | None:
         return "job"
     if text in ("hour", "hours", "hr", "hrs"):
         return "hours"
-    if text == "sqmtr":
+    if text in ("sqmtr", "sqm", "sq m", "sq.m"):
         return "sqm"
-    if text == "cumtr":
+    if text in ("sqft", "sq ft", "sq.ft"):
+        return "sqft"
+    if text in ("cumtr", "cum", "cu m", "cu.m"):
         return "cum"
+    if text in ("cum/m depth", "cum per m depth", "cum per metre depth"):
+        return "metre depth"
     return text
 
 
