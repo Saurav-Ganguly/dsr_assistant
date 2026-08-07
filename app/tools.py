@@ -206,29 +206,45 @@ def get_item(code, trade=None):
     }
 
 
-def get_rate_analysis(code):
-    """The DAR recipe: every labour, material and carriage input behind a rate."""
-    code = code.strip()
+def _analysis_note(trade):
+    """Count how many items in this trade have a recipe."""
+    t = trades.get(trade)
+    conn = store.db()
+    total = conn.execute(f"SELECT COUNT(*) FROM {t.items}").fetchone()[0]
+    with_recipe = conn.execute(
+        f"""SELECT COUNT(DISTINCT i.id) FROM {t.items} i
+            JOIN {t.recipes} r ON r.dsr_code = i.code"""
+    ).fetchone()[0]
+    conn.close()
+    return f"{with_recipe:,} of {total:,} {t.label} items have one. Non-scheduled items never do."
+
+
+def _get_one_rate_analysis(code, trade):
+    """Rate analysis for one code in one trade."""
+    t = trades.get(trade)
     conn = store.db()
     recipe = conn.execute(
-        "SELECT unit, total_base_cost FROM dar_recipes WHERE dsr_code = ?", (code,)
+        f"SELECT unit, total_base_cost FROM {t.recipes} WHERE dsr_code = ?", (code,)
     ).fetchone()
     if not recipe:
         conn.close()
         return {
             "code": code,
             "error": "No DAR rate analysis published for this code.",
-            "note": "2,800 of 4,192 civil items have one. Non-scheduled items never do.",
+            "note": _analysis_note(trade),
+            "trade": trade,
+            "trade_label": t.label,
+            "edition": t.edition,
         }
 
     rows = conn.execute(
-        """SELECT component_type, basic_rate_code, description, quantity, unit, amount
-           FROM dar_ingredients WHERE dsr_code = ?
+        f"""SELECT component_type, basic_rate_code, description, quantity, unit, amount
+           FROM {t.ingredients} WHERE dsr_code = ?
            ORDER BY component_type, basic_rate_code""",
         (code,),
     ).fetchall()
     item = conn.execute(
-        "SELECT rate, unit FROM dsr_items WHERE code = ?", (code,)
+        f"SELECT rate, unit FROM {t.items} WHERE code = ?", (code,)
     ).fetchone()
     conn.close()
 
@@ -254,7 +270,10 @@ def get_rate_analysis(code):
         "internally_consistent": abs(computed - base) <= max(1.0, 0.01 * base),
         "schedule_rate": item["rate"] if item else None,
         "schedule_unit": item["unit"] if item else None,
-        "source": _cite(code),
+        "source": _cite(code, trade=trade),
+        "trade": trade,
+        "trade_label": t.label,
+        "edition": t.edition,
     }
     out.update(_reconcile(recipe["unit"], base, item))
 
@@ -271,6 +290,44 @@ def get_rate_analysis(code):
     out["note"] = ("Base cost is the sum of inputs, before the CPWD loadings that "
                    "produce the published schedule rate.")
     return out
+
+
+def get_rate_analysis(code, trade=None):
+    """The DAR recipe: every labour, material and carriage input behind a rate."""
+    code = code.strip()
+
+    if trade is not None and trade not in trades.TRADES:
+        known = ", ".join(trades.TRADES)
+        return {"error": f"Unknown trade '{trade}'. Known trades: {known}."}
+
+    resolved = _resolve(code, trade=trade)
+
+    if trade is not None and not resolved:
+        t = trades.get(trade)
+        return {
+            "code": code,
+            "error": f"No {t.label} rate analysis with code {code}.",
+            "note": _analysis_note(trade),
+        }
+
+    if not resolved:
+        return {"code": code, "error": "No DSR rate analysis with this code."}
+
+    if len(resolved) == 1:
+        return _get_one_rate_analysis(code, resolved[0])
+
+    return {
+        "code": code,
+        "ambiguous": True,
+        "error": (
+            f"Code {code} has a rate analysis in more than one CPWD schedule. "
+            "Ask which schedule is meant before reading the build-up."
+        ),
+        "candidates": [
+            {"trade": k, "trade_label": trades.get(k).label}
+            for k in resolved
+        ],
+    }
 
 
 def _component_totals(ingredients):
@@ -329,66 +386,134 @@ ANALYSIS_COUNT = None
 
 
 def usable_analyses():
-    """How many rate analyses actually reconcile, for the interface to advertise.
+    """How many rate analyses actually reconcile, per trade.
 
-    The schedule ships 2,800 recipes but a quarter of them are filed against the
-    wrong code, and those are withheld. Claiming the raw number would promise
+    The schedule ships thousands of recipes but a quarter of them are filed against
+    the wrong code, and those are withheld. Claiming the raw number would promise
     something the app deliberately refuses to show.
     """
     global ANALYSIS_COUNT
     if ANALYSIS_COUNT is None:
-        conn = store.db()
-        rows = conn.execute(
-            """SELECT d.unit AS dar_unit, d.total_base_cost, i.rate, i.unit
-               FROM dar_recipes d JOIN dsr_items i ON i.code = d.dsr_code
-               WHERE i.rate > 0"""
-        ).fetchall()
-        conn.close()
-        ANALYSIS_COUNT = sum(
-            1 for r in rows
-            if _reconcile(r["dar_unit"], r["total_base_cost"] or 0.0, r)["reliable"]
-        )
+        ANALYSIS_COUNT = {}
+        for key, t in trades.TRADES.items():
+            conn = store.db()
+            rows = conn.execute(
+                f"""SELECT d.unit AS dar_unit, d.total_base_cost, i.rate, i.unit
+                   FROM {t.recipes} d JOIN {t.items} i ON i.code = d.dsr_code
+                   WHERE i.rate > 0"""
+            ).fetchall()
+            conn.close()
+            ANALYSIS_COUNT[key] = sum(
+                1 for r in rows
+                if _reconcile(r["dar_unit"], r["total_base_cost"] or 0.0, r)["reliable"]
+            )
     return ANALYSIS_COUNT
 
 
-def list_chapters():
-    """The 29 sub-heads of the civil schedule."""
-    global CHAPTER_CACHE
-    if CHAPTER_CACHE is None:
-        conn = store.db()
-        rows = conn.execute(
-            """SELECT s.number, s.name, s.volume, COUNT(i.id) AS n
-               FROM sub_heads s LEFT JOIN dsr_items i ON i.sub_head_id = s.id
-               GROUP BY s.id ORDER BY s.id"""
-        ).fetchall()
-        conn.close()
-        CHAPTER_CACHE = [
-            {"number": r["number"], "name": r["name"],
-             "volume": r["volume"], "items": r["n"]}
-            for r in rows
-        ]
-    return {"chapters": CHAPTER_CACHE}
+SCHEDULE_CODE = re.compile(r"^\d+(\.\d+)*$")
 
 
-def browse_chapter(chapter_number, limit=60):
-    """Priced items inside one sub-head, for questions that need coverage not ranking."""
+def _chapters_for_trade(key):
+    """Sub-heads that price at least one schedule-shaped item."""
+    t = trades.get(key)
     conn = store.db()
     rows = conn.execute(
-        """SELECT i.code, i.full_description, i.description, i.unit, i.rate
-           FROM dsr_items i JOIN sub_heads s ON s.id = i.sub_head_id
+        f"""SELECT s.number, s.name, s.volume,
+                   SUM(CASE WHEN i.code GLOB '*.*' THEN 1 ELSE 0 END) AS priced
+           FROM {t.sub_heads} s LEFT JOIN {t.items} i ON i.sub_head_id = s.id
+           WHERE i.rate > 0 OR i.rate IS NULL
+           GROUP BY s.id ORDER BY s.id"""
+    ).fetchall()
+    conn.close()
+    return [
+        {"number": r["number"], "name": r["name"],
+         "volume": r["volume"], "items": r["priced"]}
+        for r in rows
+        if SCHEDULE_CODE.match(r["number"]) and r["priced"] > 0
+    ]
+
+
+def list_chapters(trade=None):
+    """The real chapters of one or all CPWD schedule books."""
+    global CHAPTER_CACHE
+    if trade is None:
+        if CHAPTER_CACHE is None:
+            CHAPTER_CACHE = {key: _chapters_for_trade(key) for key in trades.TRADES}
+        return {"chapters": CHAPTER_CACHE}
+
+    if trade not in trades.TRADES:
+        known = ", ".join(trades.TRADES)
+        return {"error": f"Unknown trade '{trade}'. Known trades: {known}."}
+
+    return {"chapters": {trade: _chapters_for_trade(trade)}}
+
+
+def _browse_one_chapter(chapter_number, trade, limit):
+    """Priced items inside one chapter for a resolved trade."""
+    t = trades.get(trade)
+    conn = store.db()
+    rows = conn.execute(
+        f"""SELECT i.code, i.full_description, i.description, i.unit, i.rate
+           FROM {t.items} i JOIN {t.sub_heads} s ON s.id = i.sub_head_id
            WHERE s.number = ? AND i.rate > 0
            ORDER BY LENGTH(i.code), i.code LIMIT ?""",
         (str(chapter_number).strip(), int(limit)),
     ).fetchall()
     conn.close()
-    bad = retrieval.quarantined()
+    bad = retrieval.quarantined() if trade == "civil" else set()
     return {
         "chapter": chapter_number,
+        "trade": trade,
+        "trade_label": t.label,
+        "edition": t.edition,
         "items": [
             {"code": r["code"],
              "description": r["full_description"] or r["description"],
              "unit": r["unit"], "rate": r["rate"]}
             for r in rows if r["code"] not in bad
+        ],
+    }
+
+
+def browse_chapter(chapter_number, trade=None, limit=60):
+    """Priced items inside one sub-head, for questions that need coverage not ranking."""
+    chapter_number = str(chapter_number).strip()
+
+    if trade is not None and trade not in trades.TRADES:
+        known = ", ".join(trades.TRADES)
+        return {"error": f"Unknown trade '{trade}'. Known trades: {known}."}
+
+    keys = [trade] if trade is not None else list(trades.TRADES)
+    present = []
+    for key in keys:
+        t = trades.get(key)
+        conn = store.db()
+        found = conn.execute(
+            f"SELECT 1 FROM {t.sub_heads} WHERE number = ?", (chapter_number,)
+        ).fetchone()
+        conn.close()
+        if found:
+            present.append(key)
+
+    if trade is not None and not present:
+        t = trades.get(trade)
+        return {"error": f"No chapter {chapter_number} in the {t.label} schedule."}
+
+    if not present:
+        return {"error": f"No chapter {chapter_number} in any schedule."}
+
+    if len(present) == 1:
+        return _browse_one_chapter(chapter_number, present[0], limit)
+
+    return {
+        "chapter": chapter_number,
+        "ambiguous": True,
+        "error": (
+            f"Chapter {chapter_number} exists in more than one CPWD schedule. "
+            "Ask which schedule is meant before listing items."
+        ),
+        "candidates": [
+            {"trade": k, "trade_label": trades.get(k).label} for k in present
         ],
     }
 
