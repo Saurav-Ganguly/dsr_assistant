@@ -226,6 +226,8 @@ def _check_rate_variance(row: BoqRow, item: dict | None, edition: Edition) -> Fi
         return None
     if item is None or "error" in item:
         return None
+    if item.get("rate_kind") == "percent":
+        return None
     schedule_rate = item.get("rate")
     if schedule_rate is None or row.rate is None:
         return None
@@ -244,6 +246,29 @@ def _check_rate_variance(row: BoqRow, item: dict | None, edition: Edition) -> Fi
             "schedule_rate": schedule_rate,
             "difference": round(diff, 2),
             "percent_variance": round(pct, 2) if pct is not None else None,
+        },
+    )
+
+
+def _check_percent_rate(row: BoqRow, item: dict | None) -> Finding | None:
+    if item is None or "error" in item:
+        return None
+    if item.get("rate_kind") != "percent":
+        return None
+    if row.rate is None:
+        return None
+    schedule_figure = item.get("rate")
+    return _row_finding(
+        row,
+        "percent-rate",
+        "finding",
+        f"Code {row.code} is priced at {schedule_figure:g}% per metre of depth, uplift on the respective item rates, "
+        f"but this BOQ row quotes it as a rupee rate of Rs {row.rate:,.2f}.",
+        {
+            "code": row.code,
+            "quoted_rate": row.rate,
+            "schedule_figure": schedule_figure,
+            "rate_kind": item.get("rate_kind"),
         },
     )
 
@@ -365,6 +390,10 @@ def check_rows(rows: list[BoqRow], edition: Edition) -> list[Finding]:
             findings.append(finding)
 
         finding = _check_rate_variance(row, item, edition)
+        if finding:
+            findings.append(finding)
+
+        finding = _check_percent_rate(row, item)
         if finding:
             findings.append(finding)
 

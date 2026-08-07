@@ -74,7 +74,8 @@ def get_item(code):
     conn = store.db()
     row = conn.execute(
         """SELECT i.code, i.description, i.full_description, i.unit, i.rate,
-                  i.parent_code, i.parent_description, s.name AS chapter, s.number AS chapter_no
+                  i.rate_kind, i.parent_code, i.parent_description,
+                  s.name AS chapter, s.number AS chapter_no
            FROM dsr_items i LEFT JOIN sub_heads s ON s.id = i.sub_head_id
            WHERE i.code = ?""",
         (code,),
@@ -99,6 +100,7 @@ def get_item(code):
         "description": row["full_description"] or row["description"],
         "unit": row["unit"],
         "rate": row["rate"],
+        "rate_kind": row["rate_kind"],
         "chapter": f"{row['chapter_no']} {row['chapter']}" if row["chapter"] else None,
         "parent_code": row["parent_code"],
         "is_header_row": (row["rate"] or 0) == 0,
