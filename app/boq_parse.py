@@ -28,6 +28,7 @@ class SheetCandidate:
     reason: str
     is_hidden: bool = False
     has_ref_error: bool = False
+    tied: bool = False
 
 
 @dataclass
@@ -306,6 +307,13 @@ def find_header(ws: Worksheet) -> HeaderInfo | None:
     return _match_header_row(ws)
 
 
+def _abstract_sort_key(name: str) -> int:
+    """Prefer a sheet whose name contains ABSTRACT; ties resolve by sheet order."""
+    if "ABSTRACT" in name.upper():
+        return 0
+    return 1
+
+
 def score_sheets(wb: Workbook) -> list[SheetCandidate]:
     """Score every sheet and return candidates sorted best first."""
     candidates: list[SheetCandidate] = []
@@ -341,7 +349,19 @@ def score_sheets(wb: Workbook) -> list[SheetCandidate]:
                 has_ref_error=has_ref_error,
             )
         )
-    candidates.sort(key=lambda c: c.score, reverse=True)
+    candidates.sort(key=lambda c: (-c.score, _abstract_sort_key(c.name)))
+    if candidates:
+        top = candidates[0].score
+        seen_top = 0
+        for c in candidates:
+            if c.score == top:
+                seen_top += 1
+                if seen_top > 1:
+                    break
+        if seen_top > 1:
+            for c in candidates:
+                if c.score == top:
+                    c.tied = True
     return candidates
 
 

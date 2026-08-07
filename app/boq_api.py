@@ -53,8 +53,29 @@ def _save_upload(file: UploadFile) -> Path:
         return Path(tmp.name)
 
 
+_INSTRUCTION_CUES = (
+    "auto-link",
+    "auto link",
+    "edit only",
+    "do not edit",
+    "light-yellow",
+    "light yellow",
+)
+
+
+_RE_LEADING_NOTE = re.compile(r"^note\s*:", re.IGNORECASE)
+
+
+def _looks_like_instruction(text: str) -> bool:
+    """True for cells that tell the estimator how to fill the sheet."""
+    lower = text.lower()
+    if _RE_LEADING_NOTE.search(text):
+        return True
+    return any(cue in lower for cue in _INSTRUCTION_CUES)
+
+
 def _name_of_work(ws, header_row: int) -> str | None:
-    """Longest text cell above the header row.
+    """Longest text cell above the header row, ignoring estimator instructions.
 
     Taking the first long cell instead returns the sheet title "ABSTRACT OF COST",
     which is identical on every sheet. The name of work is what tells a visible
@@ -67,7 +88,8 @@ def _name_of_work(ws, header_row: int) -> str | None:
         for c in range(1, ws.max_column + 1)
         if ws.cell(row=r, column=c).value is not None
     ]
-    longest = max(texts, key=len, default="")
+    candidates = [t for t in texts if not _looks_like_instruction(t)]
+    longest = max(candidates, key=len, default="")
     if len(longest) < _NAME_OF_WORK_MIN_LEN:
         return None
     return re.sub(r"^name\s+of\s+work\s*:?-?\s*", "", longest, flags=re.IGNORECASE)
@@ -104,7 +126,7 @@ def _priced_rows(rows: list[BoqRow]) -> list[BoqRow]:
     return [row for row in rows if row.kind in _PRICED_KINDS]
 
 
-def _sheet_info(name: str, score: int, reason: str, hidden: bool, ref_error: bool, rows: int) -> dict:
+def _sheet_info(name: str, score: int, reason: str, hidden: bool, ref_error: bool, rows: int, tied: bool = False) -> dict:
     return {
         "name": name,
         "score": score,
@@ -112,6 +134,7 @@ def _sheet_info(name: str, score: int, reason: str, hidden: bool, ref_error: boo
         "hidden": hidden,
         "ref_error": ref_error,
         "rows": rows,
+        "tied": tied,
     }
 
 
@@ -183,6 +206,7 @@ async def inspect(file: UploadFile = File(...)):
                     candidate.is_hidden,
                     candidate.has_ref_error,
                     priced_count,
+                    candidate.tied,
                 )
             )
             if candidate.name == proposed:

@@ -92,8 +92,9 @@ The cell's `number_format` is the only surviving record. `code_text()` in
 
 **The schedule splits a description across two rows.** DSR `13.4.1` reads
 `1:4 (1 cement: 4 coarse sand)`; "12 mm cement plaster" lives on parent row `13.4`.
-BOQs write it out in full. Match against `full_description`, which `tools.get_item()`
-returns. Matching the child `description` alone flags all 14 clean rows as mismatches.
+BOQs write it out in full. `tools.get_item()` returns the combined description in the
+`description` key, so the matcher reads that directly. Matching the child row alone
+would flag all 14 clean rows as mismatches.
 
 **A hidden sheet may belong to a different project.** `New Abstract` in the culvert
 file is hidden, priced on DSR 2014, carries `#REF!` cells, and is for a different job

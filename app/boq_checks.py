@@ -171,7 +171,7 @@ def _check_quarantined(row: BoqRow) -> Finding | None:
 def _check_description_mismatch(row: BoqRow, item: dict | None) -> Finding | None:
     if item is None or "error" in item:
         return None
-    schedule = item.get("full_description") or item.get("description")
+    schedule = item.get("description")
     score = _description_score(row.description, schedule)
     if score < _DESCRIPTION_SCORE_THRESHOLD:
         return _row_finding(
