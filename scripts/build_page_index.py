@@ -35,6 +35,30 @@ BOOKS = {
             2: os.path.join(DSR_ROOT, "dsr", "civil", "DSR_Vol_2_Civil.pdf"),
         },
         "band": (55.0, 200.0),
+        "prefer": ["SUB HEAD"],
+        "avoid": ["COEFFICIENTS FOR CEMENT"],
+    },
+    "enm": {
+        "table": "dsr_enm_items",
+        "volumes": {
+            1: os.path.join(DSR_ROOT, "dsr", "electrical", "dsr_e&m_2025.pdf"),
+        },
+        "band": (30.0, 200.0),
+    },
+    "hort": {
+        "table": "dsr_hort_items",
+        "volumes": {
+            1: os.path.join(
+                DSR_ROOT,
+                "dsr",
+                "horticulture and landscaping",
+                "DSR_DAR_&_Specifications_Horticulture_Landscaping_2025.pdf",
+            ),
+        },
+        "band": (30.0, 200.0),
+        "prefer": ["DELHI SCHEDULE OF RATES"],
+        "avoid": ["ANALYSIS OF RATES"],
+        "require": "DELHI SCHEDULE OF RATES",
     },
 }
 
@@ -78,21 +102,56 @@ def scan_volume(pdf_path, band):
     return column, anywhere
 
 
-def pick_page(candidates, rate):
-    """Choose the schedule page over the appendix by looking for the rate."""
+def rate_forms(rate):
+    """Every way the books print a rate: 1406.00, 1,406.00, 1406, 1,406."""
+    if rate is None:
+        return None
+    plain = f"{rate:.2f}"  # e.g. 1406.00
+    parts = f"{rate:,.2f}"  # e.g. 1,406.00
+    whole = str(int(rate)) if rate == int(rate) else None
+    whole_parts = f"{int(rate):,}" if rate == int(rate) else None
+    forms = {plain, parts}
+    if whole:
+        forms.add(whole)
+    if whole_parts:
+        forms.add(whole_parts)
+    return forms
+
+
+def rate_matches(text, rate):
+    """Return True if the page text prints the rate as a whole word."""
+    forms = rate_forms(rate)
+    if not forms:
+        return False
+    # Word boundaries so 480 does not match 4801 or 1480.
+    alt = "|".join(re.escape(f) for f in forms)
+    return bool(re.search(rf"\b({alt})\b", text))
+
+
+def pick_page(candidates, rate, book):
+    """Choose the schedule page using per-book text markers."""
+    require = book.get("require")
+    if require:
+        candidates = [c for c in candidates if require in c[2]]
+    if not candidates:
+        return None
     if len(candidates) == 1:
         return candidates[0]
-    rate_str = f"{rate:.2f}" if rate else None
+
+    prefer = book.get("prefer", [])
+    avoid = book.get("avoid", [])
     scored = []
     for c in candidates:
         pno, rect, text, prect = c
         score = 0
-        if rate_str and rate_str in text:
+        if rate_matches(text, rate):
             score += 10
-        if "COEFFICIENTS FOR CEMENT" in text:
-            score -= 8
-        if "SUB HEAD" in text:
-            score += 2
+        for marker in avoid:
+            if marker in text:
+                score -= 8
+        for marker in prefer:
+            if marker in text:
+                score += 2
         scored.append((score, -pno, c))
     scored.sort(reverse=True)
     return scored[0][2]
@@ -141,13 +200,18 @@ def build_trade_index(out, trade_key, book):
         if not cands:
             miss += 1
             continue
-        pno, rect, _, prect = pick_page(cands, rate)
+        picked = pick_page(cands, rate, book)
+        if picked is None:
+            miss += 1
+            continue
+        pno, rect, text, prect = picked
+        rate_verified = 1 if rate_matches(text, rate) else 0
         out.execute(
             "INSERT OR REPLACE INTO item_pages "
-            "(trade, code, volume, page, x0, y0, x1, y1, page_width, page_height, ambiguous, method) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            "(trade, code, volume, page, x0, y0, x1, y1, page_width, page_height, ambiguous, method, rate_verified) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (trade.key, code, v, pno, rect[0], rect[1], rect[2], rect[3],
-             prect.x1, prect.y1, 1 if len(cands) > 1 else 0, method),
+             prect.x1, prect.y1, 1 if len(cands) > 1 else 0, method, rate_verified),
         )
         by_method[method] = by_method.get(method, 0) + 1
         hit += 1
@@ -157,9 +221,27 @@ def build_trade_index(out, trade_key, book):
         "SELECT COUNT(*) FROM item_pages WHERE trade = ? AND ambiguous=1", (trade.key,)
     ).fetchone()[0]
 
-    print(f"\nlocated {hit} of {len(items)} items ({100*hit/len(items):.1f} percent)")
+    addressable = [it for it in items if CODE_RE.match(it[0])]
+    addressable_hit = sum(
+        1 for it in addressable if out.execute(
+            "SELECT 1 FROM item_pages WHERE trade = ? AND code = ?", (trade.key, it[0])
+        ).fetchone()
+    )
+    unaddressable = len(items) - len(addressable)
+    verified = out.execute(
+        "SELECT COUNT(*) FROM item_pages WHERE trade = ? AND rate_verified = 1", (trade.key,)
+    ).fetchone()[0]
+    if addressable:
+        pct = 100 * addressable_hit / len(addressable)
+        print(
+            f"\nlocated {addressable_hit} of {len(addressable)} addressable codes "
+            f"({pct:.1f} percent), {unaddressable} codes not schedule-shaped, "
+            f"rate verified on {verified}"
+        )
+    else:
+        print(f"\nlocated {addressable_hit} of {len(addressable)} addressable codes")
     print(f"  by method: {by_method}")
-    print(f"unlocated: {miss}, multi-candidate: {amb}")
+    print(f"unlocated: {miss}, multi-candidate: {amb}, rate verified: {verified}")
 
 
 def ensure_schema(out):
@@ -175,6 +257,9 @@ def ensure_schema(out):
         has_trade = out.execute(
             "SELECT 1 FROM pragma_table_info('item_pages') WHERE name='trade'"
         ).fetchone()
+        has_rate_verified = out.execute(
+            "SELECT 1 FROM pragma_table_info('item_pages') WHERE name='rate_verified'"
+        ).fetchone()
         if not has_trade:
             out.execute("ALTER TABLE item_pages RENAME TO item_pages_old")
             out.execute("""
@@ -187,6 +272,7 @@ def ensure_schema(out):
                     page_width REAL, page_height REAL,
                     ambiguous INTEGER,
                     method TEXT,
+                    rate_verified INTEGER,
                     PRIMARY KEY (trade, code)
                 )
             """)
@@ -194,13 +280,16 @@ def ensure_schema(out):
                 INSERT INTO item_pages
                     (trade, code, volume, page,
                      x0, y0, x1, y1, page_width, page_height,
-                     ambiguous, method)
+                     ambiguous, method, rate_verified)
                 SELECT ?, code, volume, page,
                        x0, y0, x1, y1, page_width, page_height,
-                       ambiguous, method
+                       ambiguous, method, NULL
                 FROM item_pages_old
             """, (trades.DEFAULT,))
             out.execute("DROP TABLE item_pages_old")
+            return
+        if not has_rate_verified:
+            out.execute("ALTER TABLE item_pages ADD COLUMN rate_verified INTEGER")
             return
 
     out.execute("""
@@ -213,6 +302,7 @@ def ensure_schema(out):
             page_width REAL, page_height REAL,
             ambiguous INTEGER,
             method TEXT,
+            rate_verified INTEGER,
             PRIMARY KEY (trade, code)
         )
     """)
