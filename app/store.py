@@ -5,7 +5,7 @@ import threading
 
 import chromadb
 
-from . import config
+from . import config, trades
 
 _lock = threading.Lock()
 _model = None
@@ -43,18 +43,19 @@ def collection():
     return _collection
 
 
-def page_for(code):
+def page_for(code, trade=trades.DEFAULT):
     """Source page and highlight rectangle for an item code, or None."""
     conn = page_db()
     r = conn.execute(
         "SELECT volume, page, x0, y0, x1, y1, page_width, page_height "
-        "FROM item_pages WHERE code = ?", (code,)
+        "FROM item_pages WHERE trade = ? AND code = ?", (trade, code)
     ).fetchone()
     conn.close()
     if not r:
         return None
     return {
         "code": code,
+        "trade": trade,
         "volume": r["volume"],
         "page": r["page"],
         "rect": [r["x0"], r["y0"], r["x1"], r["y1"]],

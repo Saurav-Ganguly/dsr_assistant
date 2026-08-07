@@ -15,11 +15,16 @@ Embeddings are local (bge-small-en-v1.5), so search has no API dependency.
 
 import os
 import sqlite3
+import sys
 
 import chromadb
 from sentence_transformers import SentenceTransformer
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+from app import trades  # noqa: E402
+
 DSR_ROOT = os.path.abspath(os.path.join(ROOT, "..", "dsr"))
 SRC_DB = os.path.join(DSR_ROOT, "data", "dsr_civil.db")
 IDX_DB = os.path.join(ROOT, "data", "page_index.db")
@@ -97,7 +102,8 @@ def attach_pages(docs):
     idx = sqlite3.connect(IDX_DB)
     pages = {
         r[0]: r[1:] for r in idx.execute(
-            "SELECT code, volume, page, x0, y0, x1, y1 FROM item_pages"
+            "SELECT code, volume, page, x0, y0, x1, y1 FROM item_pages WHERE trade = ?",
+            (trades.DEFAULT,),
         )
     }
     idx.close()

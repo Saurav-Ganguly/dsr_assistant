@@ -7,10 +7,15 @@ rectangle and asserts the code and the rate both fall inside it.
 import os
 import random
 import sqlite3
+import sys
 
 import fitz
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+from app import trades  # noqa: E402
+
 DSR_ROOT = os.path.abspath(os.path.join(ROOT, "..", "dsr"))
 SRC_DB = os.path.join(DSR_ROOT, "data", "dsr_civil.db")
 IDX_DB = os.path.join(ROOT, "data", "page_index.db")
@@ -25,7 +30,8 @@ src = sqlite3.connect(SRC_DB)
 idx = sqlite3.connect(IDX_DB)
 
 rows = idx.execute(
-    "SELECT code, volume, page, x0, y0, x1, y1, method FROM item_pages"
+    "SELECT code, volume, page, x0, y0, x1, y1, method FROM item_pages WHERE trade = ?",
+    (trades.DEFAULT,),
 ).fetchall()
 rates = dict(src.execute("SELECT code, rate FROM dsr_items WHERE rate > 0"))
 

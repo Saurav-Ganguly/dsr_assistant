@@ -15,10 +15,15 @@ These rates must never be quotable, so retrieval drops them.
 
 import os
 import sqlite3
+import sys
 
 import fitz
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+from app import trades  # noqa: E402
+
 DSR_ROOT = os.path.abspath(os.path.join(ROOT, "..", "dsr"))
 SRC_DB = os.path.join(DSR_ROOT, "data", "dsr_civil.db")
 IDX_DB = os.path.join(ROOT, "data", "page_index.db")
@@ -49,7 +54,9 @@ def main():
         doc.close()
         print(f"volume {vol}: {len(appendix[vol])} cement-consumption pages")
 
-    for code, vol, page in idx.execute("SELECT code, volume, page FROM item_pages"):
+    for code, vol, page in idx.execute(
+        "SELECT code, volume, page FROM item_pages WHERE trade = ?", (trades.DEFAULT,)
+    ):
         if code in rates and page in appendix[vol] and code not in flagged:
             flagged[code] = "appendix_only"
 
