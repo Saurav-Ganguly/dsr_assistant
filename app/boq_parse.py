@@ -41,6 +41,7 @@ class Edition:
     year: int | None
     index_pct: float | None
     rebate_pct: float | None
+    year_evidence: str | None = None
 
 
 @dataclass
@@ -437,6 +438,7 @@ def find_stated_total(ws: Worksheet, header: HeaderInfo, rows: list[BoqRow]) -> 
 def detect_edition(ws: Worksheet, header: HeaderInfo | None = None) -> Edition:
     """Detect DSR year, cost-index percentage and rebate from title and headers."""
     year: int | None = None
+    year_evidence: str | None = None
     index_pct: float | None = None
     rebate_pct: float | None = None
 
@@ -457,10 +459,12 @@ def detect_edition(ws: Worksheet, header: HeaderInfo | None = None) -> Edition:
                     m = _DSR_YEAR_RE.search(text)
                     if m:
                         year = int(m.group(1))
+                        year_evidence = text.strip()
                     elif "DSR" in text.upper():
                         m = _DSR_YEAR_ANYWHERE_RE.search(text)
                         if m:
                             year = int(m.group(1))
+                            year_evidence = text.strip()
                 if index_pct is None:
                     m = _INDEX_PCT_RE.search(text)
                     if m:
@@ -470,4 +474,9 @@ def detect_edition(ws: Worksheet, header: HeaderInfo | None = None) -> Edition:
                     if m:
                         rebate_pct = float(m.group(1))
 
-    return Edition(year=year, index_pct=index_pct, rebate_pct=rebate_pct)
+    return Edition(
+        year=year,
+        index_pct=index_pct,
+        rebate_pct=rebate_pct,
+        year_evidence=year_evidence,
+    )

@@ -137,7 +137,9 @@ def _check_unresolvable(row: BoqRow) -> Finding | None:
     return None
 
 
-def _check_unknown(row: BoqRow, item: dict | None) -> Finding | None:
+def _check_unknown(row: BoqRow, item: dict | None, edition: Edition) -> Finding | None:
+    if edition.year != 2023:
+        return None
     if item is not None and "error" not in item:
         return None
     return _row_finding(
@@ -366,7 +368,7 @@ def check_rows(rows: list[BoqRow], edition: Edition) -> list[Finding]:
 
         item = tools.get_item(row.code) if row.code else None
 
-        finding = _check_unknown(row, item)
+        finding = _check_unknown(row, item, edition)
         if finding:
             findings.append(finding)
             continue

@@ -75,6 +75,7 @@ def _edition_dict(edition: Edition) -> dict:
         "year": edition.year,
         "index_pct": edition.index_pct,
         "rebate_pct": edition.rebate_pct,
+        "year_evidence": edition.year_evidence,
     }
 
 
@@ -255,11 +256,13 @@ async def check(req: CheckRequest):
     finding_count = sum(1 for f in all_findings if f.severity == "finding")
 
     rates_checked = effective.year == 2023
+    schedule_checked = effective.year == 2023
 
     return {
         "sheet": sheet_name,
         "edition": _edition_dict(effective),
         "rates_checked": rates_checked,
+        "schedule_checked": schedule_checked,
         "stated_total": stated_total,
         "rows": response_rows,
         "sheet_findings": [_finding_dict(f) for f in sheet_findings],
