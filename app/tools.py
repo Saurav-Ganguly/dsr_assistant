@@ -179,9 +179,18 @@ def get_rate_analysis(code):
         return out
 
     out["ingredients"] = ingredients
+    out["component_totals"] = _component_totals(ingredients)
     out["note"] = ("Base cost is the sum of inputs, before the CPWD loadings that "
                    "produce the published schedule rate.")
     return out
+
+
+def _component_totals(ingredients):
+    """Subtotal per component type, kept only for types that have rows."""
+    totals = {}
+    for i in ingredients:
+        totals[i["type"]] = round(totals.get(i["type"], 0.0) + i["amount"], 2)
+    return totals
 
 
 def _reconcile(analysis_unit, base, item):

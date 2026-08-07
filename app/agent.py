@@ -42,6 +42,8 @@ memory: one foot is not three metres.
 yourself, even when it looks easy. Every rupee figure and every quantity in your \
 answer must be the output of a tool call the reader can see. If you have not computed \
 a number, do not write it.
+- When get_rate_analysis returns component_totals, quote those per-type subtotals \
+exactly. Do not add ingredient rows yourself to produce a materials or labour total.
 - Measure as the schedule measures. Masonry thickness is the nominal thickness the \
 item is priced for - a one brick thick wall is measured at 230 mm, not at the \
 arithmetic conversion of 9 inches.
