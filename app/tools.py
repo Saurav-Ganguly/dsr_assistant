@@ -212,11 +212,20 @@ def get_item(code, trade=None):
     }
 
 
-def _analysis_note(trade):
-    """Count how many items in this trade have a recipe."""
+def item_count(trade):
+    """Total rows in the schedule table for one trade."""
     t = trades.get(trade)
     conn = store.db()
     total = conn.execute(f"SELECT COUNT(*) FROM {t.items}").fetchone()[0]
+    conn.close()
+    return total
+
+
+def _analysis_note(trade):
+    """Count how many items in this trade have a recipe."""
+    t = trades.get(trade)
+    total = item_count(trade)
+    conn = store.db()
     with_recipe = conn.execute(
         f"""SELECT COUNT(DISTINCT i.id) FROM {t.items} i
             JOIN {t.recipes} r ON r.dsr_code = i.code"""
@@ -782,13 +791,15 @@ def dispatch(name, arguments):
 
 
 def cited_codes(result):
-    """Codes in a tool result that have a source page, for the PDF pane."""
-    codes = []
+    """Codes in a tool result that have a source page, with their trade."""
+    citations = []
     if not isinstance(result, dict):
-        return codes
-    if result.get("source") and result.get("code"):
-        codes.append(result["code"])
+        return citations
+    source = result.get("source") or {}
+    if source.get("trade") and result.get("code"):
+        citations.append({"code": result["code"], "trade": source["trade"]})
     for item in result.get("items", []) or []:
-        if item.get("source"):
-            codes.append(item["code"])
-    return codes
+        item_source = item.get("source") or {}
+        if item_source.get("trade") and item.get("code"):
+            citations.append({"code": item["code"], "trade": item_source["trade"]})
+    return citations

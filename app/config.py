@@ -14,8 +14,21 @@ COLLECTION = "dsr"
 EMBED_MODEL = "BAAI/bge-small-en-v1.5"
 
 PDFS = {
-    1: os.path.join(DSR_ROOT, "dsr", "civil", "DSR_Vol_1_Civil.pdf"),
-    2: os.path.join(DSR_ROOT, "dsr", "civil", "DSR_Vol_2_Civil.pdf"),
+    "civil": {
+        1: os.path.join(DSR_ROOT, "dsr", "civil", "DSR_Vol_1_Civil.pdf"),
+        2: os.path.join(DSR_ROOT, "dsr", "civil", "DSR_Vol_2_Civil.pdf"),
+    },
+    "enm": {
+        1: os.path.join(DSR_ROOT, "dsr", "electrical", "dsr_e&m_2025.pdf"),
+    },
+    "hort": {
+        1: os.path.join(
+            DSR_ROOT,
+            "dsr",
+            "horticulture and landscaping",
+            "DSR_DAR_&_Specifications_Horticulture_Landscaping_2025.pdf",
+        ),
+    },
 }
 
 OLLAMA_API_KEY = os.environ.get("OLLAMA_API_KEY", "")

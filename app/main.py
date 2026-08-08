@@ -11,11 +11,11 @@ import re
 
 import fitz
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import agent, boq_api, config, retrieval, store, tools
+from . import agent, boq_api, config, retrieval, store, tools, trades
 
 app = FastAPI(title="DSR Assistant")
 app.include_router(boq_api.router)
@@ -26,19 +26,20 @@ HIGHLIGHT = (0.98, 0.72, 0.10)
 _docs = {}
 
 
-def _doc(volume):
-    if volume not in _docs:
-        path = config.PDFS.get(volume)
+def _doc(trade, volume):
+    key = (trade, volume)
+    if key not in _docs:
+        path = config.PDFS.get(trade, {}).get(volume)
         if not path or not os.path.exists(path):
-            raise HTTPException(404, f"Volume {volume} not available")
-        _docs[volume] = fitz.open(path)
-    return _docs[volume]
+            raise HTTPException(404, f"Volume {volume} not available for {trade}")
+        _docs[key] = fitz.open(path)
+    return _docs[key]
 
 
 _printed_pages = {}
 
 
-def _printed_page(volume, index):
+def _printed_page(trade, volume, index):
     """The page number printed in the page footer.
 
     The position of a page in the PDF and the number printed on it are neither equal
@@ -46,9 +47,9 @@ def _printed_page(volume, index):
     volume 2 page 12 is page 200. Someone checking a rate against the published
     schedule is holding the book, so the number on the paper is the one that helps.
     """
-    key = (volume, index)
+    key = (trade, volume, index)
     if key not in _printed_pages:
-        page = _doc(volume)[index]
+        page = _doc(trade, volume)[index]
         height = page.rect.height
         footer = fitz.Rect(0, height * 0.94, page.rect.width, height)
         found = re.findall(r"\b\d{1,4}\b", page.get_textbox(footer))
@@ -66,12 +67,31 @@ class ChatRequest(BaseModel):
     model: str | None = None
 
 
+def _resolved_item(code, trade=None):
+    """Resolve trade for a code, returning the item or an error response."""
+    item = tools.get_item(code, trade=trade)
+    if item.get("ambiguous"):
+        return None, JSONResponse(status_code=409, content=item)
+    if item.get("error"):
+        raise HTTPException(404, item["error"])
+    return item, None
+
+
 @app.get("/api/health")
 def health():
+    counts = tools.usable_analyses()
     return {
         "model": config.OLLAMA_MODEL,
-        "items": 4192,
-        "rate_analyses": tools.usable_analyses(),
+        "trades": [
+            {
+                "trade": key,
+                "label": t.label,
+                "edition": t.edition,
+                "items": tools.item_count(key),
+                "rate_analyses": counts.get(key, 0),
+            }
+            for key, t in trades.TRADES.items()
+        ],
         "quarantined": len(retrieval.quarantined()),
         "key_configured": bool(config.OLLAMA_API_KEY),
     }
@@ -94,32 +114,38 @@ async def chat(req: ChatRequest):
 
 
 @app.get("/api/item/{code}")
-def item(code: str):
-    result = tools.get_item(code)
+def item(code: str, trade: str | None = None):
+    result = tools.get_item(code, trade=trade)
+    if result.get("ambiguous"):
+        return JSONResponse(status_code=409, content=result)
     if result.get("error"):
         raise HTTPException(404, result["error"])
     return result
 
 
 @app.get("/api/analysis/{code}")
-def analysis(code: str):
-    return tools.get_rate_analysis(code)
+def analysis(code: str, trade: str | None = None):
+    return tools.get_rate_analysis(code, trade=trade)
 
 
 @app.get("/api/source/{code}")
-def source(code: str):
+def source(code: str, trade: str | None = None):
     """Where an item lives in the published PDF, and where to draw the marker."""
-    page = store.page_for(code)
+    item, error = _resolved_item(code, trade=trade)
+    if error:
+        return error
+    page = store.page_for(code, trade=item["trade"])
     if not page:
         raise HTTPException(404, f"No source page located for {code}")
     x0, y0, x1, y1 = page["rect"]
     w, h = page["page_size"]
     try:
-        printed = _printed_page(page["volume"], page["page"])
+        printed = _printed_page(page["trade"], page["volume"], page["page"])
     except HTTPException:
         printed = None  # the volumes are optional; the rest of the answer still stands
     return {
         "code": code,
+        "trade": page["trade"],
         "volume": page["volume"],
         "page": page["page"],
         "pdf_page": page["page"] + 1,
@@ -133,13 +159,16 @@ def source(code: str):
 
 
 @app.get("/api/page/{code}.png")
-def page_png(code: str, dpi: int = 130, mark: bool = True):
+def page_png(code: str, trade: str | None = None, dpi: int = 130, mark: bool = True):
     """Render the item's source page with its row highlighted."""
-    page = store.page_for(code)
+    item, error = _resolved_item(code, trade=trade)
+    if error:
+        return error
+    page = store.page_for(code, trade=item["trade"])
     if not page:
         raise HTTPException(404, f"No source page located for {code}")
 
-    doc = _doc(page["volume"])
+    doc = _doc(page["trade"], page["volume"])
     if not mark:
         data = doc[page["page"]].get_pixmap(dpi=dpi).tobytes("png")
     else:
