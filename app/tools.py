@@ -71,9 +71,12 @@ def _cite(code, trade=trades.DEFAULT):
     return {"trade": trade, "edition": t.edition, "volume": page["volume"], "page": page["page"]}
 
 
-def search_dsr(query, limit=8, include_carriage=False):
+def search_dsr(query, trade=None, limit=8, include_carriage=False):
     """Hybrid search over the schedule."""
-    hits = retrieval.search(query, limit=int(limit), include_carriage=include_carriage)
+    if trade is not None and trade not in trades.TRADES:
+        known = ", ".join(trades.TRADES)
+        return {"error": f"Unknown trade '{trade}'. Known trades: {known}."}
+    hits = retrieval.search(query, trade=trade, limit=int(limit), include_carriage=include_carriage)
     return {
         "query": query,
         "count": len(hits),
@@ -84,7 +87,10 @@ def search_dsr(query, limit=8, include_carriage=False):
                 "unit": h["unit"],
                 "rate": h["rate"],
                 "matched_by": h.get("retrieved_by", ""),
-                "source": _cite(h["code"]),
+                "source": _cite(h["code"], trade=h["trade"]),
+                "trade": h["trade"],
+                "trade_label": h["trade_label"],
+                "edition": h["edition"],
             }
             for h in hits
         ],
@@ -610,14 +616,19 @@ SCHEMA = [
         "function": {
             "name": "search_dsr",
             "description": (
-                "Search the CPWD DSR 2023 civil schedule in plain English or by keyword. "
+                "Search the CPWD DSR schedule books in plain English or by keyword. "
                 "Use this first for any question about what an item is or what it costs. "
-                "Chapter 1 carriage entries are excluded unless include_carriage is true."
+                "Supports three books: civil (CPWD DSR 2023 Civil), enm (CPWD DSR 2025 "
+                "Electrical and Mechanical), and hort (CPWD DSR 2025 Horticulture and "
+                "Landscaping). Pass trade to narrow the search to one book. "
+                "Chapter 1 carriage entries are excluded from civil unless "
+                "include_carriage is true."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "query": {"type": "string", "description": "Plain-English description of the work"},
+                    "trade": {"type": "string", "description": "Optional: civil, enm, or hort"},
                     "limit": {"type": "integer", "description": "Results to return, default 8"},
                     "include_carriage": {"type": "boolean", "description": "Include material freight rates"},
                 },

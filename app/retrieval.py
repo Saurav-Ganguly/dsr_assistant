@@ -8,7 +8,7 @@ no words with "water proofing treatment". Fusing the two rankings recovers both.
 
 import re
 
-from . import store
+from . import store, trades
 
 CODE_PATTERN = re.compile(r"^\d+(\.\d+)*\s*[A-Za-z]?$")
 RRF_K = 60
@@ -16,13 +16,17 @@ RRF_K = 60
 # Chapter 1 prices the freight on a material, not work done with it. Its entries are
 # two words long ("Bricks"), which makes them short enough to outrank real masonry on
 # both bm25 and cosine. They belong in a rate analysis, not in a BOQ item search.
+# Horticulture has a carriage chapter too, but its sub-heads are named
+# "Horticulture Group 1", etc., so this exact name test does not see it there.
 CARRIAGE_CHAPTER = "CARRIAGE OF MATERIALS"
 
 # Work on an existing building is a different item from the same work done new, and
 # the schedule prices them separately. Nothing in the text distinguishes them: asked
 # for "12 mm cement plaster 1:4", bm25 and cosine both put "Repairs to plaster" above
 # the new-work item, because the repair description says plaster more often. Only the
-# sub-head separates the two.
+# sub-head separates the two. The chapter numbers are civil sub-head numbering;
+# E&M numbers chapters 14, 15, 24 with entirely different contents, so this set must
+# not apply there.
 EXISTING_BUILDING_CHAPTERS = {"14.0", "15.0", "24.0"}
 
 # Masonry below and above plinth are separate items at different rates. Answering a
@@ -35,7 +39,8 @@ EXISTING_QUERY_TERMS = ("repair", "patch", "existing", "dismantl", "demolish",
                         "renovat", "renewal", "taking out", "heritage")
 
 # In masonry the thickness is the item. A 7 cm partition and a one brick wall share
-# every other word in their descriptions, so without this they rank together.
+# every other word in their descriptions, so without this they rank together. These
+# phrases only occur in masonry descriptions, so the rule stays unconditional.
 BRICK_THICKNESS = {"half brick": 115, "one brick": 230, "1 brick": 230,
                    "two brick": 460, "1.5 brick": 345, "one and half brick": 345}
 THICKNESS_MM = re.compile(r"(\d+(?:\.\d+)?)\s*(mm|cm)\s+thick")
@@ -64,7 +69,7 @@ def is_code(query):
     return bool(CODE_PATTERN.match(query.strip()))
 
 
-def _row_to_item(r):
+def _row_to_item(r, trade):
     return {
         "code": r["code"],
         "description": r["description"],
@@ -72,21 +77,49 @@ def _row_to_item(r):
         "unit": r["unit"],
         "rate": r["rate"],
         "parent_code": r["parent_code"],
+        "trade": trade,
     }
 
 
-def by_code(code, limit=10):
+def _trade_to_meta(trade):
+    """Add edition and the display trade label to a hit."""
+    t = trades.get(trade)
+    return {"trade": trade, "trade_label": t.label, "edition": t.edition}
+
+
+def by_code(code, trade=None, limit=10):
     """Exact then prefix match. No rate filter: an explicit code request is honoured."""
-    conn = store.db()
     code = code.strip()
-    rows = conn.execute(
-        """SELECT code, description, full_description, unit, rate, parent_code
-           FROM dsr_items WHERE code = ? OR code LIKE ?
-           ORDER BY LENGTH(code), code LIMIT ?""",
-        (code, code + ".%", limit),
-    ).fetchall()
-    conn.close()
-    return [_row_to_item(r) for r in rows]
+    if trade is not None:
+        targets = [trades.get(trade)]
+    else:
+        targets = list(trades.TRADES.values())
+
+    conn = store.db()
+    by_trade = {}
+    try:
+        for t in targets:
+            rows = conn.execute(
+                f"""SELECT code, description, full_description, unit, rate, parent_code
+                   FROM {t.items} WHERE code = ? OR code LIKE ?
+                   ORDER BY LENGTH(code), code LIMIT ?""",
+                (code, code + ".%", limit),
+            ).fetchall()
+            by_trade[t.key] = [_row_to_item(r, t.key) for r in rows]
+    finally:
+        conn.close()
+
+    # Interleave by book so every trade's exact match is considered before any
+    # trade's children consume the whole limit.
+    interleaved = []
+    for i in range(limit):
+        for t in targets:
+            hits = by_trade.get(t.key, [])
+            if i < len(hits):
+                hit = hits[i]
+                hit.update(_trade_to_meta(t.key))
+                interleaved.append(hit)
+    return interleaved[:limit]
 
 
 STOPWORDS = {"the", "of", "in", "for", "and", "a", "to", "is", "on", "with", "what"}
@@ -104,20 +137,21 @@ def _tokens(query):
     return [t for t in out if t not in STOPWORDS]
 
 
-def _fts_query(conn, expr, clause, limit):
+def _fts_query(conn, trade, expr, clause, limit):
+    t = trades.get(trade)
     return conn.execute(
         f"""SELECT i.code, i.description, i.full_description, i.unit, i.rate,
                    i.parent_code
-            FROM dsr_items_fts f
-            JOIN dsr_items i ON i.id = f.rowid
-            WHERE dsr_items_fts MATCH ? {clause}
-            ORDER BY bm25(dsr_items_fts) LIMIT ?""",
+            FROM {t.fts} f
+            JOIN {t.items} i ON i.id = f.rowid
+            WHERE {t.fts} MATCH ? {clause}
+            ORDER BY bm25({t.fts}) LIMIT ?""",
         (expr, limit),
     ).fetchall()
 
 
-def keyword(query, limit=10, priced_only=True, include_carriage=False):
-    """Ranked bm25 search, requiring all terms before relaxing to any.
+def keyword(query, trade=trades.DEFAULT, limit=10, priced_only=True, include_carriage=False):
+    """Ranked bm25 search in one book, requiring all terms before relaxing to any.
 
     An OR over common words like "cement" and "plaster" ranks on term frequency
     rather than relevance, so the conjunctive pass runs first and the disjunctive
@@ -127,8 +161,10 @@ def keyword(query, limit=10, priced_only=True, include_carriage=False):
     if not tokens:
         return []
     quoted = [f'"{t}"' for t in tokens]
+
+    t = trades.get(trade)
     clause = "AND i.rate > 0" if priced_only else ""
-    if not include_carriage:
+    if not include_carriage and trade == "civil":
         clause += (" AND i.sub_head_id NOT IN "
                    "(SELECT id FROM sub_heads WHERE name = '%s')" % CARRIAGE_CHAPTER)
 
@@ -137,20 +173,25 @@ def keyword(query, limit=10, priced_only=True, include_carriage=False):
     rows, seen = [], set()
     try:
         for expr in (" AND ".join(quoted), " OR ".join(quoted)):
-            for r in _fts_query(conn, expr, clause, limit + len(bad)):
-                if r["code"] not in seen and r["code"] not in bad:
-                    seen.add(r["code"])
-                    rows.append(r)
+            for r in _fts_query(conn, trade, expr, clause, limit + len(bad)):
+                if r["code"] in seen:
+                    continue
+                if trade == "civil" and r["code"] in bad:
+                    continue
+                seen.add(r["code"])
+                hit = _row_to_item(r, trade)
+                hit.update(_trade_to_meta(trade))
+                rows.append(hit)
             if len(rows) >= limit:
                 break
     except Exception:
         pass
     finally:
         conn.close()
-    return [_row_to_item(r) for r in rows[:limit]]
+    return rows[:limit]
 
 
-def semantic(query, limit=10, priced_only=True, include_carriage=False):
+def semantic(query, trade=None, limit=10, priced_only=True, include_carriage=False):
     """Dense retrieval over locally-built embeddings."""
     vec = store.embedder().encode([query], normalize_embeddings=True)[0].tolist()
     filters = []
@@ -159,6 +200,10 @@ def semantic(query, limit=10, priced_only=True, include_carriage=False):
     if not include_carriage:
         filters.append({"chapter": {"$ne": CARRIAGE_CHAPTER}})
     where = filters[0] if len(filters) == 1 else ({"$and": filters} if filters else None)
+    if trade is not None:
+        trade_filter = {"trade": trade}
+        where = trade_filter if where is None else {"$and": [where, trade_filter]}
+
     res = store.collection().query(
         query_embeddings=[vec], n_results=limit, where=where
     )
@@ -167,9 +212,9 @@ def semantic(query, limit=10, priced_only=True, include_carriage=False):
     out = []
     bad = quarantined()
     for meta, dist in zip(res["metadatas"][0], res["distances"][0]):
-        if meta["code"] in bad:
+        if meta["trade"] == "civil" and meta["code"] in bad:
             continue
-        out.append({
+        hit = {
             "code": meta["code"],
             "description": meta["description"],
             "full_description": meta.get("full_description") or meta["description"],
@@ -177,7 +222,11 @@ def semantic(query, limit=10, priced_only=True, include_carriage=False):
             "rate": meta["rate"],
             "parent_code": meta.get("parent_code", ""),
             "similarity": round(1.0 - dist, 4),
-        })
+            "trade": meta["trade"],
+            "trade_label": trades.get(meta["trade"]).label,
+            "edition": meta["edition"],
+        }
+        out.append(hit)
     return out
 
 
@@ -214,16 +263,26 @@ def _query_intent(query):
     }
 
 
-def _chapter_numbers(codes):
+def _chapter_numbers(keys_codes):
+    """Map (trade, code) to the chapter number for that trade's item."""
     conn = store.db()
-    marks = ",".join("?" * len(codes))
-    rows = conn.execute(
-        f"""SELECT i.code, s.number FROM dsr_items i
-            JOIN sub_heads s ON s.id = i.sub_head_id WHERE i.code IN ({marks})""",
-        tuple(codes),
-    ).fetchall()
-    conn.close()
-    return {r["code"]: r["number"] for r in rows}
+    out = {}
+    try:
+        for key, codes in keys_codes.items():
+            if not codes:
+                continue
+            t = trades.get(key)
+            marks = ",".join("?" * len(codes))
+            rows = conn.execute(
+                f"""SELECT i.code, s.number FROM {t.items} i
+                    JOIN {t.sub_heads} s ON s.id = i.sub_head_id WHERE i.code IN ({marks})""",
+                tuple(codes),
+            ).fetchall()
+            for r in rows:
+                out[(key, r["code"])] = r["number"]
+    finally:
+        conn.close()
+    return out
 
 
 def _context_weight(item, chapter, intent):
@@ -235,7 +294,8 @@ def _context_weight(item, chapter, intent):
     text = item.get("full_description")
     weight = 1.0
 
-    is_existing = chapter in EXISTING_BUILDING_CHAPTERS
+    is_civil = item.get("trade") == "civil"
+    is_existing = is_civil and chapter in EXISTING_BUILDING_CHAPTERS
     if is_existing and not intent["existing"]:
         weight *= 0.3
     elif intent["existing"] and not is_existing:
@@ -260,47 +320,62 @@ def _context_weight(item, chapter, intent):
     return weight
 
 
-def search(query, limit=8, priced_only=True, include_carriage=False):
+def _fuse_rankings(rankings):
+    """Reciprocal-rank fusion over equal-length rankings.
+
+    Each ranking is enumerated from zero; cosine and bm25 values are not compared.
+    """
+    scores, items, sources = {}, {}, {}
+    for ranking in rankings:
+        for rank, hit in enumerate(ranking):
+            key = (hit["trade"], hit["code"])
+            scores[key] = scores.get(key, 0) + 1.0 / (RRF_K + rank + 1)
+            items[key] = hit
+            sources.setdefault(key, []).append(hit.get("retrieved_by", "semantic"))
+    return scores, items, sources
+
+
+def search(query, trade=None, limit=8, priced_only=True, include_carriage=False):
     """Reciprocal-rank fusion of the lexical and dense rankings.
 
-    A code goes straight to SQL; nothing else beats an exact key.
+    A code goes straight to SQL; nothing else beats an exact key. When no trade is
+    named, the dense ranking is global over all books; lexical rankings remain
+    per-book because bm25 scores are not comparable across tables.
     """
     query = (query or "").strip()
     if not query:
         return []
 
     if is_code(query):
-        hits = by_code(query, limit)
+        hits = by_code(query, trade, limit)
         if hits:
             for h in hits:
                 h["retrieved_by"] = "code"
             return hits
 
-    dense = semantic(query, limit * 3, priced_only, include_carriage)
-    lexical = keyword(query, limit * 3, priced_only, include_carriage)
+    targets = [trade] if trade is not None else list(trades.TRADES)
+    rankings = [semantic(query, trade, limit * 3, priced_only, include_carriage)]
+    for key in targets:
+        rankings.append(keyword(query, key, limit * 3, priced_only, include_carriage))
 
-    scores, items, sources = {}, {}, {}
-    for rank, hit in enumerate(dense):
-        scores[hit["code"]] = scores.get(hit["code"], 0) + 1.0 / (RRF_K + rank + 1)
-        items[hit["code"]] = hit
-        sources.setdefault(hit["code"], []).append("semantic")
-    for rank, hit in enumerate(lexical):
-        scores[hit["code"]] = scores.get(hit["code"], 0) + 1.0 / (RRF_K + rank + 1)
-        items.setdefault(hit["code"], hit)
-        sources.setdefault(hit["code"], []).append("keyword")
+    scores, items, sources = _fuse_rankings(rankings)
 
-    chapters = _chapter_numbers(list(scores)) if scores else {}
+    keys_codes = {}
+    for trade_key, code in scores:
+        keys_codes.setdefault(trade_key, set()).add(code)
+    chapters = _chapter_numbers(keys_codes)
+
     intent = _query_intent(query)
-    for code in scores:
-        scores[code] *= _context_weight(items[code], chapters.get(code), intent)
+    for key in scores:
+        scores[key] *= _context_weight(items[key], chapters.get(key), intent)
 
     ordered = sorted(scores, key=lambda c: -scores[c])[:limit]
     out = []
-    for code in ordered:
-        hit = dict(items[code])
-        hit["retrieved_by"] = "+".join(sorted(set(sources[code])))
-        hit["fusion_score"] = round(scores[code], 5)
+    for key in ordered:
+        hit = dict(items[key])
+        hit["retrieved_by"] = "+".join(sorted(set(sources[key])))
+        hit["fusion_score"] = round(scores[key], 5)
         hit["work_context"] = work_context(hit.get("full_description"))
-        hit["chapter"] = chapters.get(code)
+        hit["chapter"] = chapters.get(key)
         out.append(hit)
     return out

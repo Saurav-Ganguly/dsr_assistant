@@ -1,4 +1,4 @@
-"""Build the semantic index over CPWD DSR civil items.
+"""Build the semantic index over all CPWD DSR schedules.
 
 Three deliberate departures from the previous index:
 
@@ -23,33 +23,27 @@ from sentence_transformers import SentenceTransformer
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from app import trades  # noqa: E402
+from app import config, trades  # noqa: E402
 
-DSR_ROOT = os.path.abspath(os.path.join(ROOT, "..", "dsr"))
-SRC_DB = os.path.join(DSR_ROOT, "data", "dsr_civil.db")
-IDX_DB = os.path.join(ROOT, "data", "page_index.db")
-CHROMA_DIR = os.path.join(ROOT, "data", "chroma")
-
-MODEL = "BAAI/bge-small-en-v1.5"
-COLLECTION = "dsr_civil"
 BATCH = 256
 
 
-def build_documents(conn):
+def build_documents(conn, trade):
     """One document per item: heading, full description, unit, recipe ingredients."""
-    sub_heads = dict(conn.execute("SELECT id, name FROM sub_heads"))
+    t = trades.get(trade)
+    sub_heads = dict(conn.execute(f"SELECT id, name FROM {t.sub_heads}"))
 
     ingredients = {}
     for code, desc in conn.execute(
-        """SELECT dsr_code, description FROM dar_ingredients
+        f"""SELECT dsr_code, description FROM {t.ingredients}
            WHERE description IS NOT NULL AND description <> ''"""
     ):
         ingredients.setdefault(code, []).append(desc)
 
-    rows = conn.execute("""
+    rows = conn.execute(f"""
         SELECT code, description, full_description, unit, rate,
                sub_head_id, parent_code, volume
-        FROM dsr_items
+        FROM {t.items}
     """).fetchall()
 
     docs = []
@@ -63,7 +57,6 @@ def build_documents(conn):
         if unit:
             parts.append(f"Measured in {unit}")
 
-        # Distinct ingredient names, capped so a long recipe cannot swamp the item.
         ing = ingredients.get(code)
         if ing:
             seen, names = set(), []
@@ -77,9 +70,12 @@ def build_documents(conn):
             parts.append("Rate analysis uses: " + "; ".join(names))
 
         docs.append({
-            "id": code,
+            "id": f"{trade}:{code}",
+            "code": code,
             "text": "\n".join(parts),
             "meta": {
+                "trade": trade,
+                "edition": t.edition,
                 "code": code,
                 "description": desc or "",
                 "full_description": body,
@@ -94,43 +90,43 @@ def build_documents(conn):
     return docs
 
 
-def attach_pages(docs):
+def attach_pages(docs, trade):
     """Fold the PDF page and highlight rectangle into metadata."""
-    if not os.path.exists(IDX_DB):
+    if not os.path.exists(config.PAGE_DB):
         print("warning: page index missing, citations will have no page")
         return
-    idx = sqlite3.connect(IDX_DB)
+    idx = sqlite3.connect(config.PAGE_DB)
     pages = {
-        r[0]: r[1:] for r in idx.execute(
+        (trade, r[0]): r[1:] for r in idx.execute(
             "SELECT code, volume, page, x0, y0, x1, y1 FROM item_pages WHERE trade = ?",
-            (trades.DEFAULT,),
+            (trade,),
         )
     }
     idx.close()
     for d in docs:
-        p = pages.get(d["id"])
+        p = pages.get((trade, d["code"]))
         d["meta"]["has_page"] = bool(p)
         if p:
             d["meta"]["pdf_volume"] = p[0]
             d["meta"]["pdf_page"] = p[1]
 
 
-def main():
-    conn = sqlite3.connect(SRC_DB)
-    docs = build_documents(conn)
+def build_one_trade(client, model, key):
+    """Get or create the collection, remove this trade's old docs, add fresh ones."""
+    t = trades.get(key)
+    conn = sqlite3.connect(config.SRC_DB)
+    docs = build_documents(conn, key)
     conn.close()
-    attach_pages(docs)
-    print(f"documents built: {len(docs)}")
+    attach_pages(docs, key)
+    print(f"\nbuilding trade: {key}")
+    print(f"  documents built: {len(docs)}")
     print(f"  with recipe ingredients: {sum(1 for d in docs if d['meta']['has_recipe'])}")
     print(f"  with a source page     : {sum(1 for d in docs if d['meta'].get('has_page'))}")
 
-    model = SentenceTransformer(MODEL)
-    client = chromadb.PersistentClient(path=CHROMA_DIR)
-    try:
-        client.delete_collection(COLLECTION)
-    except Exception:
-        pass
-    col = client.create_collection(COLLECTION, metadata={"hnsw:space": "cosine"})
+    col = client.get_or_create_collection(
+        config.COLLECTION, metadata={"hnsw:space": "cosine"}
+    )
+    col.delete(where={"trade": key})
 
     for i in range(0, len(docs), BATCH):
         chunk = docs[i:i + BATCH]
@@ -145,8 +141,36 @@ def main():
         )
         print(f"  embedded {min(i + BATCH, len(docs))}/{len(docs)}", end="\r")
 
-    print(f"\ncollection '{COLLECTION}' count: {col.count()}")
+    count = len(col.get(where={"trade": key}, include=[])['ids'])
+    print(f"\ncollection '{config.COLLECTION}' count for {key}: {count}")
+
+
+def main(trade_keys=None):
+    if not os.path.exists(config.SRC_DB):
+        sys.exit(f"source db not found: {config.SRC_DB}")
+    os.makedirs(config.CHROMA_DIR, exist_ok=True)
+
+    if not trade_keys:
+        trade_keys = list(trades.TRADES)
+
+    model = SentenceTransformer(config.EMBED_MODEL)
+    client = chromadb.PersistentClient(path=config.CHROMA_DIR)
+
+    for key in trade_keys:
+        if key not in trades.TRADES:
+            sys.exit(f"unknown trade: {key}")
+        build_one_trade(client, model, key)
+
+    col = client.get_collection(config.COLLECTION)
+    print(f"\ntotal documents in '{config.COLLECTION}': {col.count()}")
+
+    if set(trade_keys) == set(trades.TRADES):
+        try:
+            client.delete_collection("dsr_civil")
+            print("removed the superseded 'dsr_civil' collection")
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1:])

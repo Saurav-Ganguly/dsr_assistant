@@ -10,7 +10,7 @@ DSR_ROOT = os.path.abspath(os.path.join(ROOT, os.environ.get("DSR_ROOT", "../dsr
 SRC_DB = os.path.join(DSR_ROOT, "data", "dsr_civil.db")
 PAGE_DB = os.path.join(ROOT, "data", "page_index.db")
 CHROMA_DIR = os.path.join(ROOT, "data", "chroma")
-COLLECTION = "dsr_civil"
+COLLECTION = "dsr"
 EMBED_MODEL = "BAAI/bge-small-en-v1.5"
 
 PDFS = {
