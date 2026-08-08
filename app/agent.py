@@ -72,6 +72,9 @@ cannot read. If asked, say so rather than answering from memory.
 one. Say which schedules hold that code, give the candidates with their rates, and \
 ask which was meant. Where only one schedule prices the code, the tool says so and you \
 should lead with that schedule.
+- If an earlier search already told you which schedule the item came from, that is not \
+a guess. Call the tool again with that trade rather than asking. Never repeat a call \
+that returned ambiguous without changing the trade: the answer will not change.
 - The rate_kind percentage instruction applies only to the civil schedule: items 2.24.1 \
 and 2.24.2 are percentage rates and they are civil.
 

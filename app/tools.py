@@ -160,6 +160,18 @@ def _get_one_item(code, trade):
     return out
 
 
+def _how_to_resolve(keys):
+    """Name the mechanism that settles an ambiguity, not only the escalation path.
+
+    Refusing to guess is the point, but the refusal used to describe one way out - ask
+    the user. A caller that had already established the schedule from its own search had
+    no instruction covering that case, so it retried the same bare call until it ran out
+    of rounds. Saying how to specify does not weaken the refusal: the caller may pass a
+    trade it has actually retrieved, and must still ask when it has not.
+    """
+    return f" If you already know which one, call again with trade set to one of: {', '.join(keys)}."
+
+
 def get_item(code, trade=None):
     """Everything the schedule holds for one code, including its children."""
     code = code.strip()
@@ -207,7 +219,7 @@ def get_item(code, trade=None):
     return {
         "code": code,
         "ambiguous": True,
-        "error": error,
+        "error": error + _how_to_resolve(resolved),
         "candidates": candidates,
     }
 
@@ -337,6 +349,7 @@ def get_rate_analysis(code, trade=None):
         "error": (
             f"Code {code} has a rate analysis in more than one CPWD schedule. "
             "Ask which schedule is meant before reading the build-up."
+            + _how_to_resolve(resolved)
         ),
         "candidates": [
             {"trade": k, "trade_label": trades.get(k).label}
@@ -526,6 +539,7 @@ def browse_chapter(chapter_number, trade=None, limit=60):
         "error": (
             f"Chapter {chapter_number} exists in more than one CPWD schedule. "
             "Ask which schedule is meant before listing items."
+            + _how_to_resolve(present)
         ),
         "candidates": [
             {"trade": k, "trade_label": trades.get(k).label} for k in present
@@ -562,6 +576,7 @@ def check_rate(code, quoted_rate, quoted_unit=None, trade=None):
             "error": (
                 f"Code {code} is priced in more than one CPWD schedule. "
                 "Ask which schedule is meant before quoting a rate."
+                + _how_to_resolve(resolved)
             ),
             "candidates": candidates,
         }
