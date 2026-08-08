@@ -59,3 +59,28 @@ def test_index_html_source_fetches_include_trade_query_parameter():
             snippet = html[idx:idx + 200]
             assert "trade=" in snippet, f"{template} fetch missing trade query parameter near {snippet[:80]!r}"
             idx += len(template)
+
+
+def test_health_carries_every_field_the_header_reads(client):
+    """The header and stat bar are built from this shape, so it is a contract.
+
+    When /api/health stopped returning a flat `items` count, the page kept reading
+    `d.items.toLocaleString()`, threw, and had the throw swallowed by its own
+    `.catch()`. The stat bar simply went blank, and every test still passed because
+    they checked the endpoint rather than what reads it.
+    """
+    d = client.get("/api/health").json()
+    assert isinstance(d.get("trades"), list) and d["trades"]
+    for book in d["trades"]:
+        for field in ("trade", "label", "edition", "items", "rate_analyses"):
+            assert field in book, f"{field} missing from {book}"
+    assert "model" in d
+
+
+def test_index_html_reads_no_field_health_stopped_sending():
+    """No literal counts, and no read of the flat keys health no longer returns."""
+    html = _index_html()
+    for gone in ("d.items", "d.rate_analyses"):
+        assert gone not in html, f"index.html still reads {gone}, which /api/health does not send"
+    assert "4,192" not in html
+    assert "CPWD Delhi Schedule of Rates 2023" not in html

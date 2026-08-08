@@ -356,7 +356,7 @@ main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);min-height:0
 <header>
   <div class="brand">
     <h1>DSR Assistant</h1>
-    <span class="sub">CPWD Delhi Schedule of Rates 2023 &middot; Civil</span>
+    <span class="sub" id="schedules">CPWD Delhi Schedule of Rates</span>
   </div>
   <div class="spacer"></div>
   <div class="stat" id="stat"></div>
@@ -542,8 +542,9 @@ function welcome(){
   el.className = "welcome";
   el.innerHTML =
     `<h3>Ask in plain English</h3>
-     <p>Searches 4,192 civil items and their published rate analyses. Every figure is
-        read from the schedule, never generated, and shown on its source page.</p>
+     <p>Searches every item in the loaded CPWD schedules and their published rate
+        analyses. Every figure is read from the schedule, never generated, and shown on
+        its source page.</p>
      <div class="seeds">` +
     SEEDS.map(([t,q]) => `<button class="seed"><span class="tag">${t}</span>${esc(q)}</button>`).join("") +
     `</div>`;
@@ -845,11 +846,21 @@ $("#reset").onclick = () => {
   resetSource(); welcome(); input.focus();
 };
 
+/* Both lines below are built from what the server reports, never from a literal. The
+   previous build printed the civil item count and the civil edition from constants,
+   and both went silently false the moment a second schedule was loaded. */
 fetch("/api/health").then(r => r.json()).then(d => {
+  const books = d.trades || [];
+  const items = books.reduce((n, t) => n + (t.items || 0), 0);
+  const recipes = books.reduce((n, t) => n + (t.rate_analyses || 0), 0);
   $("#stat").innerHTML =
-    `<span><b>${d.items.toLocaleString()}</b> items</span>` +
-    `<span><b>${(d.rate_analyses || 0).toLocaleString()}</b> rate analyses</span>` +
+    `<span><b>${items.toLocaleString()}</b> items</span>` +
+    `<span><b>${recipes.toLocaleString()}</b> rate analyses</span>` +
     `<span>${esc(d.model)}</span>`;
+  if (books.length){
+    $("#schedules").textContent =
+      books.map(t => `${t.label} ${t.edition}`).join(" · ");
+  }
 }).catch(() => {});
 
 window.showTab = function(name){
