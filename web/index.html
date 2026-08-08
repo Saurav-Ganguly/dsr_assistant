@@ -530,11 +530,16 @@ function turn(role){
 const atBottom = () => log.scrollHeight - log.scrollTop - log.clientHeight < 120;
 function scroll(force){ if (force || atBottom()) log.scrollTop = log.scrollHeight; }
 
+/* Each seed exercises a different schedule or a different capability, and every one of
+   them has been run against the loaded books. The ambiguous-code seed quotes a rate that
+   is real but belongs to another schedule, which is the mistake the refusal exists to
+   catch. */
 const SEEDS = [
-  ["Lookup", "What is the DSR rate for 12 mm cement plaster 1:4 in fine sand?"],
+  ["Electrical", "What is the CPWD rate for wiring a twin control light point in surface conduit?"],
+  ["Ambiguous code", "A bill quotes item 1.1.1 at Rs 1,406 per cum. Is that the correct DSR rate?"],
   ["Rate analysis", "Break down what goes into the rate for item 6.26.1 and show the labour and material inputs."],
-  ["BOQ check", "A BOQ has item 13.1.1, 250 sqm at Rs 400 per sqm. Is the rate as per DSR, and what should the amount be?"],
-  ["Domain reasoning", "I need to price a 9 inch thick brick wall in superstructure. Which DSR item applies and at what rate?"]
+  ["Horticulture", "What does CPWD pay to transplant a tree of 1 metre girth, and how does the rate change with girth?"],
+  ["BOQ check", "A BOQ has item 13.1.1, 250 sqm at Rs 400 per sqm. Is the rate as per DSR, and what should the amount be?"]
 ];
 
 function welcome(){
@@ -544,7 +549,8 @@ function welcome(){
     `<h3>Ask in plain English</h3>
      <p>Searches every item in the loaded CPWD schedules and their published rate
         analyses. Every figure is read from the schedule, never generated, and shown on
-        its source page.</p>
+        its source page. Where one code is priced in more than one schedule, the answer
+        says so rather than choosing for you.</p>
      <div class="seeds">` +
     SEEDS.map(([t,q]) => `<button class="seed"><span class="tag">${t}</span>${esc(q)}</button>`).join("") +
     `</div>`;
