@@ -406,7 +406,7 @@ main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);min-height:0
 <script>
 const $ = s => document.querySelector(s);
 const log = $("#log"), input = $("#input"), send = $("#send"), viewer = $("#viewer");
-let history = [], busy = false, activeCode = null;
+let history = [], busy = false, activeCode = null, activeTrade = null;
 
 /* Viewer sizing. "fit" shows the whole page, which is what you want when checking a
    citation; zooming switches to a manual width and the page then scrolls. */
@@ -415,7 +415,7 @@ let zoom = { mode: "fit", width: 0 }, sourceMeta = null;
 /* Codes the tools actually returned this turn. Only these become links: a rate of
    347.05 and a variance of 15.26 percent are also "digits dot digits", and turning
    those into item codes both breaks the number and opens the wrong page. */
-let citedCodes = new Set();
+let citedCodes = new Map();
 
 /* ---------- theme ---------- */
 const saved = localStorage.getItem("dsr-theme");
@@ -437,7 +437,7 @@ function inline(s){
   s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
   s = s.replace(/(?<![\w.,])(\d+\.\d+(?:\.\d+)*[A-Z]?)(?![\w.,])/g,
     (m, code) => citedCodes.has(code)
-      ? `<span class="cite" role="button" tabindex="0" data-code="${code}">${code}</span>`
+      ? `<span class="cite" role="button" tabindex="0" data-code="${code}" data-trade="${citedCodes.get(code)}">${code}</span>`
       : m);
   return s;
 }
@@ -560,17 +560,19 @@ function emptyPane(title, msg){
     `<div class="empty">${PAGE_GLYPH}<h4>${esc(title)}</h4><p>${esc(msg)}</p></div>`;
 }
 
-async function openSource(code){
+async function openSource(code, trade){
+  if (!code || !trade) return;
   document.querySelectorAll(".cite").forEach(c =>
-    c.classList.toggle("active", c.dataset.code === code));
+    c.classList.toggle("active", c.dataset.code === code && c.dataset.trade === trade));
   activeCode = code;
+  activeTrade = trade;
   document.body.classList.add("showsource");
   $("#srcbar").innerHTML =
     `<span class="srccode">${esc(code)}</span><span class="srcmeta">loading page...</span>`;
 
   let meta;
   try {
-    const r = await fetch(`/api/source/${encodeURIComponent(code)}`);
+    const r = await fetch(`/api/source/${encodeURIComponent(code)}?trade=${encodeURIComponent(trade)}`);
     if (!r.ok) throw new Error("not located");
     meta = await r.json();
   } catch {
@@ -588,19 +590,22 @@ async function openSource(code){
   const where = meta.printed_page
     ? `page ${meta.printed_page} (PDF ${meta.pdf_page})`
     : `PDF page ${meta.pdf_page}`;
+  const volumePart = meta.volume === 1 ? "" : `Volume ${meta.volume} - `;
   $("#srcbar").innerHTML =
     `<span class="srccode">${esc(code)}</span>` +
-    `<span class="srcmeta">CPWD DSR 2023 Civil &middot; Volume ${meta.volume} &middot; ${where}</span>`;
+    `<span class="srcmeta">CPWD DSR ${meta.edition} ${meta.trade_label} - ${volumePart}${where}</span>`;
 
   const h = meta.highlight;
   const marker = viewer.querySelector(".marker");
   const samePage = marker && previous &&
-                   previous.volume === meta.volume && previous.pdf_page === meta.pdf_page;
+                   previous.trade === meta.trade &&
+                   previous.volume === meta.volume &&
+                   previous.pdf_page === meta.pdf_page;
 
   if (samePage){
     /* Neighbouring items share a page: 13.1.1 and 13.4.1 are both on volume 2 page 12.
-       Rebuilding the image would blink the pane and land on a picture identical to the
-       one already there, which reads as the link having done nothing. Move the marker
+       Rebuilding the image would blink the pane and land on a picture identical to
+       the one already there, which reads as the link having done nothing. Move the marker
        to the row that was actually asked for instead. */
     marker.classList.remove("flash");
     void marker.offsetWidth;
@@ -612,7 +617,7 @@ async function openSource(code){
     viewer.innerHTML =
       `<div class="sheet">
          <img alt="DSR page ${meta.printed_page || meta.pdf_page} showing item ${esc(code)}"
-              src="/api/page/${encodeURIComponent(code)}.png?mark=false&dpi=170">
+              src="/api/page/${encodeURIComponent(code)}.png?trade=${encodeURIComponent(trade)}&mark=false&dpi=170">
          <div class="marker flash" style="left:${h.left*100}%;top:${h.top*100}%;
               width:${h.width*100}%;height:${h.height*100}%"></div>
        </div>`;
@@ -683,11 +688,11 @@ addEventListener("resize", () => { if (zoom.mode !== "manual") applyZoom(); });
 
 document.addEventListener("click", e => {
   const c = e.target.closest(".cite");
-  if (c) openSource(c.dataset.code);
+  if (c) openSource(c.dataset.code, c.dataset.trade);
 });
 document.addEventListener("keydown", e => {
   if ((e.key === "Enter" || e.key === " ") && e.target.classList?.contains("cite")){
-    e.preventDefault(); openSource(e.target.dataset.code);
+    e.preventDefault(); openSource(e.target.dataset.code, e.target.dataset.trade);
   }
 });
 
@@ -759,7 +764,9 @@ async function ask(){
           s.className = "step result";
           s.innerHTML = `<span class="tname">&#8627;</span><span class="targ">${esc(ev.summary || "")}</span>`;
           trail.appendChild(s);
-          (ev.citations || []).forEach(c => citedCodes.add(c));
+           (ev.citations || []).forEach(c => {
+            if (!citedCodes.has(c.code)) citedCodes.set(c.code, c.trade);
+          });
           if (!first && ev.citations?.length) first = ev.citations[0];
           scroll();
         }
@@ -801,9 +808,16 @@ async function ask(){
 
   if (answer){
     history.push({ role: "assistant", content: answer });
-    const inAnswer = prose.querySelector(".cite")?.dataset.code;
-    const show = inAnswer || first;
-    if (show && show !== activeCode) openSource(show);
+    const inAnswer = prose.querySelector(".cite")?.dataset;
+    const showCode = inAnswer?.code;
+    const showTrade = inAnswer?.trade;
+    const firstCode = first?.code;
+    const firstTrade = first?.trade;
+    if (showCode && showTrade){
+      if (showCode !== activeCode || showTrade !== activeTrade) openSource(showCode, showTrade);
+    } else if (firstCode && firstTrade){
+      if (firstCode !== activeCode || firstTrade !== activeTrade) openSource(firstCode, firstTrade);
+    }
   }
 
   busy = false; send.disabled = false; input.focus();
@@ -827,7 +841,7 @@ function resetSource(){
 }
 
 $("#reset").onclick = () => {
-  history = []; log.innerHTML = ""; activeCode = null; citedCodes = new Set();
+  history = []; log.innerHTML = ""; activeCode = null; activeTrade = null; citedCodes = new Map();
   resetSource(); welcome(); input.focus();
 };
 

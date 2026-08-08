@@ -143,9 +143,12 @@ def source(code: str, trade: str | None = None):
         printed = _printed_page(page["trade"], page["volume"], page["page"])
     except HTTPException:
         printed = None  # the volumes are optional; the rest of the answer still stands
+    trade_obj = trades.TRADES[page["trade"]]
     return {
         "code": code,
         "trade": page["trade"],
+        "trade_label": trade_obj.label,
+        "edition": trade_obj.edition,
         "volume": page["volume"],
         "page": page["page"],
         "pdf_page": page["page"] + 1,

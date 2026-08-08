@@ -1,8 +1,15 @@
 # DSR Assistant
 
-Agentic RAG over the CPWD Delhi Schedule of Rates 2023 (Civil). Ask in plain English;
-every rate the assistant quotes opens the published PDF page beside it with that item's
-row boxed, so the figure can be checked against the book.
+Agentic RAG over three CPWD Delhi Schedules of Rates — Civil 2023, Electrical and
+Mechanical 2025, Horticulture and Landscaping 2025. Ask in plain English; every rate the
+assistant quotes opens the published PDF page beside it with that item's row boxed, so
+the figure can be checked against the book.
+
+The three books number their items independently. 661 codes exist in more than one, and
+367 are priced in more than one: `5.3` is Rs 11,505.50 per cum of concrete in Civil,
+Rs 7,080 per Set in E&M, and Rs 44.40 each in Horticulture. Asked for a code that more
+than one book prices, the assistant returns every candidate and no rate, and asks which
+schedule was meant. It does not choose.
 
 Built to answer one question directly: *for a given BOQ, are the items as per DSR
 and are the proper rates applied?* The point of the design is that the answer, the item
@@ -29,7 +36,8 @@ The code is here. The data is not, and cannot be:
 |---|---|---|
 | `DSR_Vol_1_Civil.pdf` | 131 MB | Over GitHub's 100 MB per-file limit |
 | `DSR_Vol_2_Civil.pdf` | 101 MB | Over GitHub's 100 MB per-file limit |
-| `dsr_civil.db` | 22 MB | Extracted from the CPWD publication; belongs to the `dsr` project |
+| the E&M and Horticulture PDFs | — | Same publication, same reason |
+| `dsr_civil.db` | 22 MB | Extracted from the CPWD publications; belongs to the `dsr` project. Misnamed: it holds all three books. |
 | `data/chroma` | 35 MB | Derived — rebuild in minutes |
 | `data/page_index.db` | 360 KB | Derived — and useless without the PDFs it points into |
 
@@ -51,7 +59,7 @@ uv sync
 | `OLLAMA_API_KEY` | Ollama Cloud key. Chat only — search never calls out. |
 | `OLLAMA_BASE_URL` | `https://ollama.com/v1` |
 | `OLLAMA_MODEL` | `gemma4:31b` |
-| `DSR_ROOT` | Path to the `dsr` project. Expects `data/dsr_civil.db` and `dsr/civil/DSR_Vol_{1,2}_Civil.pdf`. |
+| `DSR_ROOT` | Path to the `dsr` project. Expects `data/dsr_civil.db` plus the civil, electrical and horticulture PDFs under `dsr/`. |
 
 ## Build the indexes
 
@@ -93,6 +101,13 @@ ranks the chapter-1 carriage entry "Bricks" above real masonry; lexical alone mi
 a user typing `12mm` matches the schedule's `12 mm`, and the conjunctive pass runs before
 the disjunctive one so common words like "cement" do not dominate the ranking.
 
+Across books the dense ranking is global and the lexical rankings are per book. One
+embedding model over one collection makes cosine mean the same thing in all three, so it
+can tell that a ceiling fan is electrical. bm25 cannot: the three FTS tables have
+different sizes and average lengths, so on "cement concrete in foundation" the E&M book
+scores -20.49 against Civil's -9.97 purely from term statistics. Rankings are therefore
+fused by rank and never by score.
+
 The fused ranking is then reweighted by **what work is being asked about**, because
 text similarity cannot see the three distinctions that decide whether a BOQ rate is
 right. Repairs to plaster outranked new plaster on every text signal; a foundation
@@ -107,11 +122,23 @@ answer. This is not decoration: in testing the model converted feet to metres wi
 factor of 3.048, then silently moved the decimal point to make the total look right.
 A number that cannot be traced is the whole thing this app exists to prevent.
 
-**Citation** relies on `data/page_index.db`, built by scanning both volumes for each item
-code in the code column. Where a code appears twice, the page carrying the item's rate
-wins, which separates the rate schedule from the cement-consumption appendix that repeats
-every code. 3,897 of 4,192 items are located; on a 400-item sample the code falls inside
-the stored rectangle 100% of the time and the rate 94.5%.
+**Citation** relies on `data/page_index.db`, keyed on `(schedule, code)` — a bare code
+identifies nothing when three books share 661 of them. It is built by scanning each
+book for its own item codes in the code column. Where a code appears on several pages,
+the page carrying the item's rate wins, which separates the rate schedule from the
+cement-consumption appendix that repeats every code.
+
+| | priced items | located | rate printed on the cited page |
+|---|---|---|---|
+| Civil 2023 | 3,245 | 92.0% | 99.4% |
+| E&M 2025 | 3,772 | 56.2% | 99.3% |
+| Horticulture 2025 | 809 | 100% | 100% |
+
+The horticulture book is bilingual: every schedule page is printed twice, in Hindi and
+then in English, and every item appears a third time in the Analysis of Rates section.
+No code lands on exactly one page, so the index requires the English schedule banner
+before it will cite a page at all. That is why its coverage is total and its accuracy
+exact — a code with no clean page gets no citation rather than a plausible wrong one.
 
 The pane cites the number **printed on the page**, not the page's position in the file.
 The two are neither equal nor a fixed distance apart: item 6.4.1 is on the 246th page
@@ -127,6 +154,7 @@ app/
   agent.py      the tool-calling loop, the system prompt, the figure check
   tools.py      the eight tools, their schemas, and the dispatcher
   retrieval.py  RRF over Chroma and FTS5, work-context reranking, quarantine filter
+  trades.py     the registry: which schedules exist and which tables hold them
   units.py      the conversion table
   store.py      lazy handles to the databases and the embedder
 web/index.html  the whole interface: chat left, source PDF right
@@ -143,9 +171,12 @@ scripts/        the four one-time index builders
   `6.9 & 6.10` that exist nowhere in the schedule; six are real codes found only on a
   cement-consumption page. In both cases the stored "rate" is quintals of cement per unit
   (brickwork at 1.28), not rupees. See `scripts/build_quarantine.py`.
-- Rates are quoted exactly as printed in DSR 2023. No indexation or escalation is applied,
-  by design: verification needs the printed figure to check against, not an adjusted one.
-- 1,967 of the 2,800 extracted rate analyses are served. The rest are withheld because
+- Rates are quoted exactly as printed, with the schedule and year named. No indexation or
+  escalation is applied, by design: verification needs the printed figure to check
+  against, not an adjusted one. Two of the three books are 2025, so an answer that says
+  "DSR 2023" over an electrical rate is wrong about a published document.
+- 5,019 rate analyses are served — 1,967 civil, 2,372 E&M, 680 horticulture. The rest
+  are withheld because
   they do not reconcile with the item they are filed against: either the recipe's unit
   disagrees with the schedule's, or its base cost is nowhere near the printed rate once
   the per-10 or per-100 basis in the unit string is divided out. 13.4.1 is 12 mm plaster
@@ -155,7 +186,25 @@ scripts/        the four one-time index builders
 
 ## Known limits
 
-- Civil only. The E&M and Horticulture schedules are extracted but not wired up.
-- 295 items have no located page; the assistant still answers but the pane says so.
+- **E&M page coverage is 56%.** An electrical rate is as accurate as any other, but
+  fewer than three in five open the source page. The pane says so when it cannot.
+- BOQ checking is deliberately pinned to the civil schedule. Letting it match E&M codes
+  would defeat the gate that stops it reporting findings on a file that is not a DSR
+  BOQ at all. A real estimate carrying an electrical sub-estimate needs the trade
+  resolved per sheet, which is not built.
+- Plinth area rates are not extracted.
 - Parent rows priced at 0 are headings and are excluded from search.
 - Single user, no persistence: the conversation lives in the browser tab.
+
+## Adding a schedule
+
+`app/trades.py` is the registry, and a key there means one *published* schedule — the
+authority, the trade, and the edition. A revised DSR is a new entry beside the old one,
+not an edit to it: an estimate written in 2024 has to be audited against the schedule in
+force then, so old editions stay queryable.
+
+Two things keep that cheap. Vector ids are namespaced `key:code`, and
+`scripts/build_vectors.py` builds one schedule at a time, so a new book costs one
+registry entry and one build rather than re-embedding the 9,183 documents already
+correct. A schedule held in a *separate* source database would additionally need
+`store.db()` to take a key; all three current books share one file.
