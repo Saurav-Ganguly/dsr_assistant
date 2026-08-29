@@ -104,6 +104,23 @@ real query - but the gap is real for any future redeploy or key rotation.
 **Direction:** a cheap authenticated call at startup, or a readiness field on `/api/health`
 that reports the last upstream result.
 
+### B3. Without reasoning, the model does arithmetic in its head
+
+Measured against the live deployment on gpt-5.6-luna. Asked whether Rs 9,500 per cum is
+right for item 4.1.2, the answer says the quote is **"Rs 1,159.15/cum higher"** than the
+printed Civil rate. The figure is arithmetically correct - 9,500 minus 8,340.85 - but the
+trace carries exactly one tool call, `check_rate`. `compute` was never called, and the
+system prompt says to use it for every total and every percentage, even when the sum
+looks easy.
+
+The uncomputed-figure guard caught it and named it, which is the guard doing precisely
+its job. Worth recording because it is a behaviour change rather than a bug: the gpt-5.6
+family cannot use function tools and reasoning together on `/v1/chat/completions`, so the
+model runs at `reasoning_effort: "none"` and reaches for mental arithmetic more readily
+than one that plans. Do not answer this with prompt iteration on a handful of examples -
+measure it across the question set first, or move the loop to `/v1/responses` and get
+reasoning back.
+
 ## C. Retrieval and conversation behaviour
 
 ### C1. A bare one-word query never reaches the index
