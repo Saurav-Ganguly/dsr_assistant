@@ -48,7 +48,7 @@ the app is whole.
 ## Setup
 
 ```
-cp .env.example .env          # add your Ollama Cloud key
+cp .env.example .env          # add your OpenAI key
 uv sync
 ```
 
@@ -56,9 +56,9 @@ uv sync
 
 | Key | Meaning |
 |---|---|
-| `OLLAMA_API_KEY` | Ollama Cloud key. Chat only — search never calls out. |
-| `OLLAMA_BASE_URL` | `https://ollama.com/v1` |
-| `OLLAMA_MODEL` | `gemma4:31b` |
+| `OPENAI_KEY` | OpenAI API key. Chat only — search never calls out. |
+| `OPENAI_BASE_URL` | `https://api.openai.com/v1` |
+| `OPENAI_MODEL` | `gpt-5.6-luna` |
 | `DSR_ROOT` | Path to the `dsr` project. Expects `data/dsr_civil.db` plus the civil, electrical and horticulture PDFs under `dsr/`. |
 
 ## Build the indexes

@@ -33,17 +33,17 @@ PDFS = {
     },
 }
 
-OLLAMA_API_KEY = os.environ.get("OLLAMA_API_KEY", "")
-OLLAMA_BASE_URL = os.environ.get("OLLAMA_BASE_URL", "https://ollama.com/v1")
-OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "gemma4:31b")
+OPENAI_KEY = os.environ.get("OPENAI_KEY", "")
+OPENAI_BASE_URL = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1")
+OPENAI_MODEL = os.environ.get("OPENAI_MODEL", "gpt-5.6-luna")
 
 
 def missing_requirements():
     """Every configured path that is absent or empty, plus any unset secret."""
     missing = []
 
-    if not OLLAMA_API_KEY:
-        missing.append("OLLAMA_API_KEY is not set")
+    if not OPENAI_KEY:
+        missing.append("OPENAI_KEY is not set")
 
     for name, path in (
         ("SRC_DB", SRC_DB),

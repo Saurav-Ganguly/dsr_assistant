@@ -12,7 +12,11 @@ import httpx
 
 from . import config, store, tools
 
-MAX_ROUNDS = 6
+# Six was enough for a model that plans its retrieval. It is not enough for one running
+# without reasoning, which discovers the trade argument by trial: a code that lives in
+# more than one schedule costs a whole round per tool to settle, and "break down the rate
+# analysis for 1:2:4" spent all six on that handshake and answered nothing.
+MAX_ROUNDS = 12
 REQUEST_TIMEOUT = 180.0
 
 SYSTEM_PROMPT = """You are a CPWD Delhi Schedule of Rates analyst. You help engineers \
@@ -92,8 +96,8 @@ would be a non-scheduled item requiring its own rate analysis. Never invent a ra
 
 def _client():
     return httpx.AsyncClient(
-        base_url=config.OLLAMA_BASE_URL,
-        headers={"Authorization": f"Bearer {config.OLLAMA_API_KEY}"},
+        base_url=config.OPENAI_BASE_URL,
+        headers={"Authorization": f"Bearer {config.OPENAI_KEY}"},
         timeout=REQUEST_TIMEOUT,
     )
 
@@ -177,7 +181,7 @@ def _merge_tool_calls(buffer, deltas):
 
 async def run(messages, model=None):
     """Yield SSE events for one user turn."""
-    model = model or config.OLLAMA_MODEL
+    model = model or config.OPENAI_MODEL
     convo = [{"role": "system", "content": SYSTEM_PROMPT}] + messages
     seen_codes = []
     tool_numbers, all_codes = set(), set()
@@ -189,6 +193,12 @@ async def run(messages, model=None):
                 "messages": convo,
                 "tools": tools.SCHEMA,
                 "stream": True,
+                # The gpt-5.6 family refuses function tools on /v1/chat/completions at any
+                # other setting: "Function tools with reasoning_effort are not supported ...
+                # use /v1/responses or set reasoning_effort to 'none'." Measured on luna,
+                # sol and terra alike. Getting tools and reasoning together means moving
+                # this loop to /v1/responses, which is a rewrite, not a flag.
+                "reasoning_effort": "none",
             }
 
             content, calls, finish = "", {}, None

@@ -70,9 +70,32 @@ There is no "Rs 19" in the answer. The guard is reading **"19 mm"** as a rupee f
 This is worse than a cosmetic bug. A trust indicator that cries wolf teaches users to
 ignore it, which disarms it on the day it is right.
 
+**Two further mechanisms, isolated against `_figures` and `_unverified` directly rather
+than inferred from the answers they spoiled:**
+
+A **year followed by a comma** reads as a thousands-separated figure. `"Source: CPWD
+Civil DSR 2023, item 6.4.1"` flags `2023,` because `\d[\d,]*` swallows the comma. Every
+answer that cites its schedule by year is exposed to this, which is nearly all of them.
+
+A **short decimal in a tool result truncates a legitimate rupee figure.** `all_codes`
+harvests anything matching `\b\d+(?:\.\d+)+[A-Za-z]?\b` from the tool JSON, and
+`_unverified` then strips each as a literal substring. A quantity like `5.50` in an
+analysis turns the answer's `Rs 9,675.50` into `Rs 9,67`, which matches no tool number
+and is reported as uncomputed:
+
+```
+_unverified('The rate is Rs 9,675.50 per cum.', {9675.50}, {'5.50'})  -> ['Rs 9,67']
+_unverified('The rate is Rs 9,675.50 per cum.', {9675.50}, {'75.50'}) -> ['Rs 9,6']
+```
+
+So the guard is most likely to cry wolf on the rate-analysis answers, where short
+decimals are everywhere. The stripping should match on code boundaries rather than as a
+bare substring, and the figure pattern should not treat a trailing comma as part of a
+number.
+
 ### B2. Startup validation confirms the API key is set, not that it works
 
-`config.missing_requirements()` checks `OLLAMA_API_KEY` is non-empty. A wrong, expired or
+`config.missing_requirements()` checks `OPENAI_KEY` is non-empty. A wrong, expired or
 revoked key passes startup cleanly and fails on the first question.
 
 Proven harmless on the current deployment - the live key works from Fly's IP, verified by a

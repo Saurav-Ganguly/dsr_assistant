@@ -91,7 +91,7 @@ def _resolved_item(code, trade=None):
 def health():
     counts = tools.usable_analyses()
     return {
-        "model": config.OLLAMA_MODEL,
+        "model": config.OPENAI_MODEL,
         "trades": [
             {
                 "trade": key,
@@ -103,7 +103,7 @@ def health():
             for key, t in trades.TRADES.items()
         ],
         "quarantined": len(retrieval.quarantined()),
-        "key_configured": bool(config.OLLAMA_API_KEY),
+        "key_configured": bool(config.OPENAI_KEY),
     }
 
 

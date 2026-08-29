@@ -68,27 +68,27 @@ def test_missing_pdf_is_reported(monkeypatch):
     )
 
 
-def test_empty_ollama_api_key_is_reported(monkeypatch):
-    monkeypatch.setattr(config, "OLLAMA_API_KEY", "")
+def test_empty_openai_key_is_reported(monkeypatch):
+    monkeypatch.setattr(config, "OPENAI_KEY", "")
     missing = config.missing_requirements()
-    assert "OLLAMA_API_KEY is not set" in missing
+    assert "OPENAI_KEY is not set" in missing
 
 
 def test_multiple_missing_requirements_are_reported_together(monkeypatch):
     monkeypatch.setattr(config, "SRC_DB", "/nonexistent/data/dsr_civil.db")
     monkeypatch.setattr(config, "PAGE_DB", "/nonexistent/data/page_index.db")
-    monkeypatch.setattr(config, "OLLAMA_API_KEY", "")
+    monkeypatch.setattr(config, "OPENAI_KEY", "")
     missing = config.missing_requirements()
     assert any("SRC_DB not found" in m for m in missing)
     assert any("PAGE_DB not found" in m for m in missing)
-    assert "OLLAMA_API_KEY is not set" in missing
+    assert "OPENAI_KEY is not set" in missing
 
 
 def test_lifespan_raises_runtimeerror_with_all_missing_items(monkeypatch):
     monkeypatch.setattr(config, "SRC_DB", "/definitely/missing/dsr_root/data/dsr_civil.db")
     monkeypatch.setattr(config, "PAGE_DB", "/definitely/missing/page_index.db")
     monkeypatch.setattr(config, "CHROMA_DIR", "/definitely/missing/chroma")
-    monkeypatch.setattr(config, "OLLAMA_API_KEY", "")
+    monkeypatch.setattr(config, "OPENAI_KEY", "")
     monkeypatch.setitem(config.PDFS, "civil", {1: "/definitely/missing/civil.pdf"})
     monkeypatch.setitem(config.PDFS, "enm", {})
     monkeypatch.setitem(config.PDFS, "hort", {})
@@ -102,5 +102,5 @@ def test_lifespan_raises_runtimeerror_with_all_missing_items(monkeypatch):
     assert "SRC_DB not found" in message
     assert "PAGE_DB not found" in message
     assert "CHROMA_DIR missing collection 'dsr'" in message
-    assert "OLLAMA_API_KEY is not set" in message
+    assert "OPENAI_KEY is not set" in message
     assert "PDF missing for trade 'civil' volume 1" in message
