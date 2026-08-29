@@ -11,3 +11,6 @@ data/
 .playwright-mcp/
 screenshots/
 *.log
+
+# Staged deployment data (copied from DSR_ROOT by scripts/stage_deploy_data.py)
+deploy_data/

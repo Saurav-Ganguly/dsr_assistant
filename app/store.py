@@ -30,7 +30,7 @@ def embedder():
     with _lock:
         if _model is None:
             from sentence_transformers import SentenceTransformer
-            _model = SentenceTransformer(config.EMBED_MODEL)
+            _model = SentenceTransformer(config.EMBED_MODEL, revision=config.EMBED_MODEL_REVISION)
     return _model
 
 

@@ -1,0 +1,39 @@
+# CAG instance. Showcase traffic: near-idle most of the day, responsive when opened.
+#
+# Cost shape: the machine suspends when idle and resumes in about a second, so CPU and
+# RAM are billed only while someone is using it. Storage of the image is the only
+# continuous charge. A dedicated IPv4 costs $2/month and buys nothing here - the shared
+# address that Fly assigns by default serves HTTP fine.
+
+app = "dsr-cag"
+primary_region = "bom"
+
+[build]
+
+[env]
+  PORT = "8080"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "suspend"
+  auto_start_machines = true
+  min_machines_running = 0
+  processes = ["app"]
+
+  # The app loads a 124 MB Chroma store and the bge-small model before it can answer.
+  # The grace period covers that first boot; a resume from suspend is far quicker.
+  [[http_service.checks]]
+    grace_period = "60s"
+    interval = "30s"
+    method = "GET"
+    path = "/api/health"
+    timeout = "5s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "2gb"
+
+  # Loading torch and the embedding model is the memory high-water mark, and it happens
+  # once at boot. Swap costs nothing when unused and prevents an OOM kill there.
+  swap_size_mb = 512

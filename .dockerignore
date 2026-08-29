@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+.git/
+tests/
+docs/
+.playwright-mcp/
+*.bak-*
+.env
+data/page_index.db.bak-before-trade
+data/page_index.db.bak-review-1786099600
+
+# Do NOT exclude deploy_data/; the image needs the staged DSR files.

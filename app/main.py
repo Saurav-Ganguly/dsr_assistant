@@ -8,6 +8,7 @@ read back off the published schedule without leaving the app.
 import io
 import os
 import re
+from contextlib import asynccontextmanager
 
 import fitz
 from fastapi import FastAPI, HTTPException
@@ -17,10 +18,19 @@ from pydantic import BaseModel
 
 from . import agent, boq_api, config, retrieval, store, tools, trades
 
-app = FastAPI(title="DSR Assistant")
+
+@asynccontextmanager
+async def lifespan(app):
+    missing = config.missing_requirements()
+    if missing:
+        raise RuntimeError("Deployment incomplete:\n" + "\n".join(missing))
+    yield
+
+
+app = FastAPI(title="DSR Assistant", lifespan=lifespan)
 app.include_router(boq_api.router)
 
-WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
+WEB_DIR = config.WEB_DIR
 
 HIGHLIGHT = (0.98, 0.72, 0.10)
 _docs = {}
